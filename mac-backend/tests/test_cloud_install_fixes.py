@@ -90,3 +90,12 @@ def test_health_reports_installed_version_and_port(tmp_path: Path, monkeypatch) 
     assert body["bind"] == "127.0.0.1:18998"
     assert body["version"] != "0.2.0"
     assert not body["bind"].endswith(":8797")
+
+
+def test_installer_clones_pinned_release_not_main() -> None:
+    for name in ("install-macos.sh", "install-vps.sh"):
+        text = (ROOT / "scripts" / name).read_text(encoding="utf-8")
+        assert 'release="${GUTPANEL_RELEASE:-v0.4.0}"' in text
+        assert 'git clone --depth 1 --branch "${release}"' in text
+        assert 'git clone --branch "${release}"' in text
+        assert "git clone --depth 1 \"${repo}\"" not in text
