@@ -69,9 +69,26 @@ gutpanel_die() {
   exit 1
 }
 
+# A controlling terminal is not the same as a readable /dev/tty node.
+# Opening /dev/tty without one prints "No such device or address".
+gutpanel_have_tty() {
+  if [[ -r /proc/self/stat ]]; then
+    local rest tty_nr
+    rest="$(sed -n 's/.*) //p' /proc/self/stat)"
+    tty_nr="$(printf '%s\n' "${rest}" | awk '{print $5}')"
+    [[ -n "${tty_nr}" && "${tty_nr}" != "0" ]]
+    return
+  fi
+  local tty=""
+  tty="$(ps -p "$$" -o tty= 2>/dev/null || true)"
+  tty="${tty#"${tty%%[![:space:]]*}"}"
+  tty="${tty%"${tty##*[![:space:]]}"}"
+  [[ -n "${tty}" && "${tty}" != "?" && "${tty}" != "??" ]]
+}
+
 gutpanel_read_tty() {
   local reply=""
-  if [[ ! -r /dev/tty ]]; then
+  if ! gutpanel_have_tty; then
     printf '%s\n' ""
     return 1
   fi
@@ -80,6 +97,19 @@ gutpanel_read_tty() {
     return 1
   fi
   printf '%s\n' "${reply}"
+}
+
+gutpanel_login_name() {
+  if [[ -n "${USER:-}" ]]; then
+    printf '%s\n' "${USER}"
+    return
+  fi
+  local name=""
+  name="$(id -un 2>/dev/null || true)"
+  if [[ -z "${name}" ]]; then
+    name="user"
+  fi
+  printf '%s\n' "${name}"
 }
 
 # «Да» в README — это полный ответ, не только первая буква.
@@ -351,8 +381,10 @@ gutpanel_start_panel() {
   if gutpanel_port_busy; then
     gutpanel_die "Порт ${PORT} уже занят. Панель не запущена и чужой процесс не остановлен. Задайте свободный GUTPANEL_PORT."
   fi
-  local uv_bin
+  gutpanel_runtime_exports
+  local uv_bin version
   uv_bin="$(command -v uv)"
+  version="${VPSPANEL_VERSION:-}"
   if [[ "${PLATFORM}" == "macos" && "$(uname -s)" == "Darwin" ]]; then
     mkdir -p "${LAUNCH_AGENTS}"
     cat > "${PLIST_PATH}" <<EOF
@@ -377,6 +409,10 @@ gutpanel_start_panel() {
   </array>
   <key>EnvironmentVariables</key>
   <dict>
+    <key>VPSPANEL_PORT</key>
+    <string>${PORT}</string>
+    <key>VPSPANEL_VERSION</key>
+    <string>${version}</string>
     <key>VPSPANEL_DB_PATH</key>
     <string>${DB_PATH}</string>
     <key>VPSPANEL_PROTECTED_HOSTS_PATH</key>
@@ -407,6 +443,8 @@ After=network.target
 [Service]
 WorkingDirectory=${APP_DIR}/mac-backend
 ExecStart=${uv_bin} run uvicorn app.main:app --host 127.0.0.1 --port ${PORT}
+Environment=VPSPANEL_PORT=${PORT}
+Environment=VPSPANEL_VERSION=${version}
 Environment=VPSPANEL_DB_PATH=${DB_PATH}
 Environment=VPSPANEL_PROTECTED_HOSTS_PATH=${HOSTS_PATH}
 Restart=on-failure
@@ -423,7 +461,9 @@ EOF
   fi
   (
     cd "${APP_DIR}/mac-backend"
-    VPSPANEL_DB_PATH="${DB_PATH}" \
+    VPSPANEL_PORT="${PORT}" \
+      VPSPANEL_VERSION="${version}" \
+      VPSPANEL_DB_PATH="${DB_PATH}" \
       VPSPANEL_PROTECTED_HOSTS_PATH="${HOSTS_PATH}" \
       nohup "${uv_bin}" run uvicorn app.main:app --host 127.0.0.1 --port "${PORT}" \
       > "${LOG_FILE}" 2>&1 &
@@ -541,12 +581,25 @@ gutpanel_version_of() {
   fi
 }
 
+gutpanel_runtime_exports() {
+  export VPSPANEL_PORT="${PORT}"
+  export VPSPANEL_DB_PATH="${DB_PATH}"
+  export VPSPANEL_PROTECTED_HOSTS_PATH="${HOSTS_PATH}"
+  local version=""
+  version="$(gutpanel_version_of "${APP_DIR}")"
+  if [[ -n "${version}" && "${version}" != "0" ]]; then
+    export VPSPANEL_VERSION="${version}"
+  fi
+}
+
 gutpanel_print_access() {
+  local login=""
+  login="$(gutpanel_login_name)"
   gutpanel_say "Панель слушает только 127.0.0.1:${PORT}."
   gutpanel_say "На этом компьютере откройте http://127.0.0.1:${PORT}/"
   if [[ "${PLATFORM}" == "linux" ]]; then
     gutpanel_say "С другого компьютера, с проверкой ключа хоста:"
-    gutpanel_say "ssh -L ${PORT}:127.0.0.1:${PORT} ${USER}@$(hostname)"
+    gutpanel_say "ssh -L ${PORT}:127.0.0.1:${PORT} ${login}@$(hostname)"
   fi
 }
 

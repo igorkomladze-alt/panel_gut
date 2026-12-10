@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -30,6 +31,19 @@ class Settings(BaseSettings):
         "http://127.0.0.1:5173",
         "http://localhost:5173",
     ]
+
+
+def installed_version() -> str:
+    """Product version of this installation, not the old package default."""
+    from_env = os.environ.get("VPSPANEL_VERSION", "").strip()
+    if from_env:
+        return from_env
+    version_file = BASE_DIR.parent / "VERSION"
+    if version_file.is_file():
+        text = version_file.read_text(encoding="utf-8").strip()
+        if text:
+            return text
+    return "0"
 
 
 def get_settings() -> Settings:

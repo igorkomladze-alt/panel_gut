@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.bot_api import BotConfigUpdate, BotRuntimeManager, create_bot_router
-from app.config import Settings, get_settings
+from app.config import Settings, get_settings, installed_version
 from app.fleet import FleetHealthReport, collect_fleet_health, invalidate_security_cache
 from app.geoip import country_code_to_flag, lookup_host_geoip, prepend_country_flag
 from app.jobs import InstallJobManager, InstallJobStatus
@@ -477,7 +477,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(
         title="GutPanel Mac Control Plane",
-        version="0.2.0",
+        version=installed_version(),
         lifespan=lifespan,
     )
     app.state.settings = cfg
@@ -569,7 +569,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {
             "status": "ok",
             "service": "vpspanel-mac-backend",
-            "version": "0.2.0",
+            "version": installed_version(),
             "bind": f"{cfg.host}:{cfg.port}",
         }
 

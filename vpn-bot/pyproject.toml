@@ -5,7 +5,7 @@ description = "Telegram VPN bot skeleton for GutPanel (local Mac or VPS Docker)"
 requires-python = ">=3.12"
 dependencies = [
     "aiogram>=3.17.0",
-    "httpx>=0.28.0",
+    "httpx[socks]>=0.28.0",
     "pydantic-settings>=2.7.0",
     "segno>=1.6.1",
 ]
