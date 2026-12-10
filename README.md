@@ -11,13 +11,13 @@
 macOS, в Терминале:
 
 ```bash
-curl -fsSL https://github.com/igorkomladze-alt/panel_gut/raw/main/scripts/install-macos.sh | bash
+curl -fsSL https://github.com/igorkomladze-alt/panel_gut/raw/v0.4.0/scripts/install-macos.sh | bash
 ```
 
 Linux, в SSH-сессии:
 
 ```bash
-curl -fsSL https://github.com/igorkomladze-alt/panel_gut/raw/main/scripts/install-vps.sh | bash
+curl -fsSL https://github.com/igorkomladze-alt/panel_gut/raw/v0.4.0/scripts/install-vps.sh | bash
 ```
 
 ### Требования панели
@@ -34,25 +34,25 @@ Ubuntu 22.04 или 24.04 и KVM.
 Обновить на macOS. Настройки и добавленные серверы сохраняются.
 
 ```bash
-curl -fsSL https://github.com/igorkomladze-alt/panel_gut/raw/main/scripts/update-macos.sh | bash
+curl -fsSL https://github.com/igorkomladze-alt/panel_gut/raw/v0.4.0/scripts/update-macos.sh | bash
 ```
 
 Обновить на Linux. Настройки и добавленные серверы сохраняются.
 
 ```bash
-curl -fsSL https://github.com/igorkomladze-alt/panel_gut/raw/main/scripts/update-vps.sh | bash
+curl -fsSL https://github.com/igorkomladze-alt/panel_gut/raw/v0.4.0/scripts/update-vps.sh | bash
 ```
 
 Удалить с macOS. По умолчанию, в том числе Enter, данные сохраняются.
 
 ```bash
-curl -fsSL https://github.com/igorkomladze-alt/panel_gut/raw/main/scripts/uninstall-macos.sh | bash
+curl -fsSL https://github.com/igorkomladze-alt/panel_gut/raw/v0.4.0/scripts/uninstall-macos.sh | bash
 ```
 
 Удалить с Linux. По умолчанию, в том числе Enter, данные сохраняются.
 
 ```bash
-curl -fsSL https://github.com/igorkomladze-alt/panel_gut/raw/main/scripts/uninstall-vps.sh | bash
+curl -fsSL https://github.com/igorkomladze-alt/panel_gut/raw/v0.4.0/scripts/uninstall-vps.sh | bash
 ```
 
 </details>

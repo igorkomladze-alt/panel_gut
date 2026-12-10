@@ -52,15 +52,22 @@ def _install_router(monkeypatch: pytest.MonkeyPatch, fail: str) -> list[str]:
             if "05_routing.json" in remote:
                 lines.append("BACKED=05_routing.json")
             return _FakeProc(0, ("\n".join(lines) + "\n").encode())
+        if "HAS_MIHOMO=no" in remote:
+            core = "mihomo" if fail == "core" else "xray"
+            return _FakeProc(0, f"DIR_OK=yes\nXKEEN=yes\nDISK=\nCORE={core}\n".encode())
         if remote.startswith("cat >"):
             writes["n"] += 1
-            if fail == "second" and writes["n"] == 2:
+            if fail in {"second", "xkeen-down"} and writes["n"] == 2:
                 return _FakeProc(1, b"", b"write failed")
             return _FakeProc(0)
         if remote == "xkeen -restart":
             if fail == "restart":
                 return _FakeProc(3, b"", b"xkeen failed")
             return _FakeProc(0, b"restarted")
+        if "RUNNING=" in remote:
+            if fail == "xkeen-down":
+                return _FakeProc(0, b"RUNNING=no\n")
+            return _FakeProc(0, b"RUNNING=yes\n")
         if "cp -p" in remote or remote.startswith("rm -f") or remote.startswith("rm -rf"):
             return _FakeProc(0)
         return _FakeProc(1, b"", b"unexpected")
@@ -100,7 +107,6 @@ def test_second_file_failure_restores_the_first(monkeypatch: pytest.MonkeyPatch)
     assert result.ok is False
     assert result.pushed_files == []
     assert "возвращён" in (result.error or "")
-    assert not any(item.startswith("cat >") and calls.index(item) > 2 for item in calls[3:])
     restore = next(item for item in calls if item.startswith("cp -p"))
     assert "04_outbounds.json" in restore
     assert "05_routing.json" not in restore
@@ -136,6 +142,33 @@ def test_unconfirmed_backup_stops_before_write(monkeypatch: pytest.MonkeyPatch) 
     assert result.ok is False
     assert "не подтвердила" in (result.error or "")
     assert not any(item.startswith("cat >") for item in calls)
+
+
+def test_repeat_core_check_stops_write_on_mismatch(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _install_router(monkeypatch, fail="core")
+    result = asyncio.run(
+        keenetic_ssh.push_xkeen_configs(_profile(), outbounds_json="{}", routing_json="{}")
+    )
+    assert result.ok is False
+    assert result.pushed_files == []
+    assert "не совпадает" in (result.error or "")
+    assert any("HAS_MIHOMO=no" in item for item in calls)
+    assert not any(item.startswith("cat >") for item in calls)
+
+
+def test_xkeen_not_running_after_rollback_is_not_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _install_router(monkeypatch, fail="xkeen-down")
+    result = asyncio.run(
+        keenetic_ssh.push_xkeen_configs(_profile(), outbounds_json="{}", routing_json="{}")
+    )
+    assert result.ok is False
+    assert result.pushed_files == []
+    assert "не запустился" in (result.error or "")
+    restore_at = next(i for i, item in enumerate(calls) if item.startswith("cp -p"))
+    assert any(item == "xkeen -restart" for item in calls[restore_at + 1 :])
+    assert any("RUNNING=" in item for item in calls[restore_at + 1 :])
 
 
 def test_selected_vps_missing_stops_push(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

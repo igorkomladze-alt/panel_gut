@@ -226,6 +226,39 @@ async def _write_remote_file(
         raise RuntimeError(err.strip() or f"Не удалось записать {remote_path}")
 
 
+def _xkeen_running_script() -> str:
+    """Read-only: whether an Xray or XKeen process is running, not merely installed."""
+    return (
+        "if ps 2>/dev/null | grep -Eq '[x]ray|[x]keen'; then "
+        "printf 'RUNNING=yes\\n'; else printf 'RUNNING=no\\n'; fi"
+    )
+
+
+async def _xkeen_is_running(profile: KeeneticProfile, timeout: float) -> bool:
+    try:
+        code, out, _err = await _ssh_exec(profile, _xkeen_running_script(), timeout)
+    except (TimeoutError, OSError):
+        return False
+    if code != 0:
+        return False
+    return any(line.strip() == "RUNNING=yes" for line in out.splitlines())
+
+
+async def _restart_and_confirm_xkeen(profile: KeeneticProfile, timeout: float) -> str | None:
+    """Start XKeen again and confirm the process. None means it is running."""
+    if profile.restart_command == "none":
+        return None
+    try:
+        code, _out, _err = await _ssh_exec(profile, profile.restart_command, timeout)
+    except TimeoutError:
+        return "XKeen после отката не запустился."
+    except OSError as exc:
+        return f"XKeen после отката не запустился: {exc}."
+    if code != 0 or not await _xkeen_is_running(profile, timeout):
+        return "XKeen после отката не запустился."
+    return None
+
+
 async def _restore_replaced(
     profile: KeeneticProfile,
     backup_dir: str,
@@ -300,7 +333,11 @@ async def push_xkeen_configs(
         if restore_error:
             error = f"{reason} Откат не выполнен: {restore_error}"
         elif written:
-            error = f"{reason} Уже заменённый файл возвращён."
+            xkeen_error = await _restart_and_confirm_xkeen(profile, timeout)
+            if xkeen_error:
+                error = f"{reason} Уже заменённый файл возвращён. {xkeen_error}"
+            else:
+                error = f"{reason} Уже заменённый файл возвращён."
         else:
             error = reason
         return KeeneticPushResult(
@@ -308,6 +345,24 @@ async def push_xkeen_configs(
             pushed_files=[],
             backup_dir=backup_dir,
             error=error,
+        )
+
+    try:
+        probed = await test_keenetic_connection(profile, timeout=timeout)
+    except TimeoutError:
+        return KeeneticPushResult(
+            ok=False,
+            backup_dir=backup_dir,
+            error="Повторная проверка ядра не ответила. Запись остановлена.",
+        )
+    except OSError as exc:
+        return KeeneticPushResult(ok=False, backup_dir=backup_dir, error=str(exc))
+    if not probed.reachable or probed.active_core != "xray":
+        found = probed.active_core if probed.reachable else "недоступно"
+        return KeeneticPushResult(
+            ok=False,
+            backup_dir=backup_dir,
+            error=f"Ядро роутера не совпадает ({found}). Запись JSON для Xray остановлена.",
         )
 
     pushed: list[str] = []

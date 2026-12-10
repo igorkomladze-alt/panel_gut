@@ -99,3 +99,7 @@ def test_installer_clones_pinned_release_not_main() -> None:
         assert 'git clone --depth 1 --branch "${release}"' in text
         assert 'git clone --branch "${release}"' in text
         assert "git clone --depth 1 \"${repo}\"" not in text
+    for name in ("README.md", "README.en.md"):
+        text = (ROOT / name).read_text(encoding="utf-8")
+        assert "raw/v0.4.0/scripts/" in text
+        assert "raw/main/scripts/" not in text
