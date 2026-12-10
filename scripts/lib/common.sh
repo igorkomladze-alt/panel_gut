@@ -82,6 +82,18 @@ gutpanel_read_tty() {
   printf '%s\n' "${reply}"
 }
 
+# «Да» в README — это полный ответ, не только первая буква.
+gutpanel_is_yes() {
+  local reply="$1"
+  reply="${reply%$'\r'}"
+  reply="${reply#"${reply%%[![:space:]]*}"}"
+  reply="${reply%"${reply##*[![:space:]]}"}"
+  case "${reply}" in
+    д|Д|y|Y|да|Да|ДА|yes|Yes|YES) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 gutpanel_source_dir() {
   if [[ -n "${GUTPANEL_SOURCE:-}" ]]; then
     printf '%s\n' "${GUTPANEL_SOURCE}"
@@ -104,7 +116,7 @@ gutpanel_ensure_uv() {
   gutpanel_say "Установить uv в домашний каталог? [д/Н]"
   local reply=""
   reply="$(gutpanel_read_tty || true)"
-  if [[ "${reply}" != "д" && "${reply}" != "Д" && "${reply}" != "y" && "${reply}" != "Y" ]]; then
+  if ! gutpanel_is_yes "${reply}"; then
     gutpanel_die "uv не установлен. Повторите команду после установки uv."
   fi
   curl -fsSL https://astral.sh/uv/install.sh | sh
@@ -521,7 +533,7 @@ gutpanel_ask_local_vps() {
     reply=""
   fi
   mkdir -p "${STATE_DIR}"
-  if [[ "${reply}" == "д" || "${reply}" == "Д" || "${reply}" == "y" || "${reply}" == "Y" || "${reply}" == "да" ]]; then
+  if gutpanel_is_yes "${reply}"; then
     gutpanel_register_this_host || true
     python3 - "${MARKER_PATH}" <<'PY'
 import json, sys
