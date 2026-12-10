@@ -95,11 +95,11 @@ def test_health_reports_installed_version_and_port(tmp_path: Path, monkeypatch) 
 def test_installer_clones_pinned_release_not_main() -> None:
     for name in ("install-macos.sh", "install-vps.sh"):
         text = (ROOT / "scripts" / name).read_text(encoding="utf-8")
-        assert 'release="${GUTPANEL_RELEASE:-v0.4.0}"' in text
+        assert 'release="${GUTPANEL_RELEASE:-v0.4.1}"' in text
         assert 'git clone --depth 1 --branch "${release}"' in text
         assert 'git clone --branch "${release}"' in text
         assert "git clone --depth 1 \"${repo}\"" not in text
     for name in ("README.md", "README.en.md"):
         text = (ROOT / name).read_text(encoding="utf-8")
-        assert "raw/v0.4.0/scripts/" in text
+        assert "raw/v0.4.1/scripts/" in text
         assert "raw/main/scripts/" not in text

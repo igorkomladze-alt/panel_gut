@@ -11,13 +11,13 @@ A panel for your own VPS: SSH, monitoring, backups and client access. Available 
 macOS, in Terminal:
 
 ```bash
-curl -fsSL https://github.com/igorkomladze-alt/panel_gut/raw/v0.4.0/scripts/install-macos.sh | bash
+curl -fsSL https://github.com/igorkomladze-alt/panel_gut/raw/v0.4.1/scripts/install-macos.sh | bash
 ```
 
 Linux, in an SSH session:
 
 ```bash
-curl -fsSL https://github.com/igorkomladze-alt/panel_gut/raw/v0.4.0/scripts/install-vps.sh | bash
+curl -fsSL https://github.com/igorkomladze-alt/panel_gut/raw/v0.4.1/scripts/install-vps.sh | bash
 ```
 
 ### Panel requirements
@@ -34,25 +34,25 @@ Ubuntu 22.04 or 24.04 and KVM.
 Update on macOS. Settings and added servers are kept.
 
 ```bash
-curl -fsSL https://github.com/igorkomladze-alt/panel_gut/raw/v0.4.0/scripts/update-macos.sh | bash
+curl -fsSL https://github.com/igorkomladze-alt/panel_gut/raw/v0.4.1/scripts/update-macos.sh | bash
 ```
 
 Update on Linux. Settings and added servers are kept.
 
 ```bash
-curl -fsSL https://github.com/igorkomladze-alt/panel_gut/raw/v0.4.0/scripts/update-vps.sh | bash
+curl -fsSL https://github.com/igorkomladze-alt/panel_gut/raw/v0.4.1/scripts/update-vps.sh | bash
 ```
 
 Remove from macOS. The default, including Enter, keeps the data.
 
 ```bash
-curl -fsSL https://github.com/igorkomladze-alt/panel_gut/raw/v0.4.0/scripts/uninstall-macos.sh | bash
+curl -fsSL https://github.com/igorkomladze-alt/panel_gut/raw/v0.4.1/scripts/uninstall-macos.sh | bash
 ```
 
 Remove from Linux. The default, including Enter, keeps the data.
 
 ```bash
-curl -fsSL https://github.com/igorkomladze-alt/panel_gut/raw/v0.4.0/scripts/uninstall-vps.sh | bash
+curl -fsSL https://github.com/igorkomladze-alt/panel_gut/raw/v0.4.1/scripts/uninstall-vps.sh | bash
 ```
 
 </details>
