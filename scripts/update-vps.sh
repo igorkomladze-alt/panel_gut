@@ -5,7 +5,7 @@ set -euo pipefail
 # A piped `curl | bash` has no neighboring files. Clone the repository, then
 # run this same script from that checkout. On disk, source the local copy.
 if [[ ! -f "${BASH_SOURCE[0]:-}" ]]; then
-  repo="${GUTPANEL_REPO_URL:-https://github.com/igorkomladze-alt/__REPO__.git}"
+  repo="${GUTPANEL_REPO_URL:-https://github.com/igorkomladze-alt/panel_gut.git}"
   command -v git >/dev/null 2>&1 || { printf 'Ошибка: нужен git, чтобы забрать панель.\n' >&2; exit 1; }
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/gutpanel-fetch.XXXXXX")"
   printf 'Клонирую %s\n' "${repo}"

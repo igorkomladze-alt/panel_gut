@@ -9,7 +9,7 @@ GutPanel — локальная панель для своих VPS: интерф
 Выполнить в Терминале на Mac.
 
 ```bash
-curl -fsSL https://github.com/igorkomladze-alt/__REPO__/raw/main/scripts/install-macos.sh | bash
+curl -fsSL https://github.com/igorkomladze-alt/panel_gut/raw/main/scripts/install-macos.sh | bash
 ```
 
 ## Установить на VPS
@@ -17,7 +17,7 @@ curl -fsSL https://github.com/igorkomladze-alt/__REPO__/raw/main/scripts/install
 Выполнить в SSH-сессии на своём VPS.
 
 ```bash
-curl -fsSL https://github.com/igorkomladze-alt/__REPO__/raw/main/scripts/install-vps.sh | bash
+curl -fsSL https://github.com/igorkomladze-alt/panel_gut/raw/main/scripts/install-vps.sh | bash
 ```
 
 ## Обновить на Mac
@@ -25,7 +25,7 @@ curl -fsSL https://github.com/igorkomladze-alt/__REPO__/raw/main/scripts/install
 Выполнить в Терминале на Mac. Настройки и добавленные серверы сохраняются.
 
 ```bash
-curl -fsSL https://github.com/igorkomladze-alt/__REPO__/raw/main/scripts/update-macos.sh | bash
+curl -fsSL https://github.com/igorkomladze-alt/panel_gut/raw/main/scripts/update-macos.sh | bash
 ```
 
 ## Обновить на VPS
@@ -33,7 +33,7 @@ curl -fsSL https://github.com/igorkomladze-alt/__REPO__/raw/main/scripts/update-
 Выполнить в SSH-сессии на VPS с панелью. Настройки и добавленные серверы сохраняются.
 
 ```bash
-curl -fsSL https://github.com/igorkomladze-alt/__REPO__/raw/main/scripts/update-vps.sh | bash
+curl -fsSL https://github.com/igorkomladze-alt/panel_gut/raw/main/scripts/update-vps.sh | bash
 ```
 
 ## Удалить с Mac
@@ -41,7 +41,7 @@ curl -fsSL https://github.com/igorkomladze-alt/__REPO__/raw/main/scripts/update-
 Выполнить в Терминале на Mac. Пользователь сам выбирает судьбу данных. Вариант по умолчанию, в том числе Enter, сохраняет их для переустановки.
 
 ```bash
-curl -fsSL https://github.com/igorkomladze-alt/__REPO__/raw/main/scripts/uninstall-macos.sh | bash
+curl -fsSL https://github.com/igorkomladze-alt/panel_gut/raw/main/scripts/uninstall-macos.sh | bash
 ```
 
 ## Удалить с VPS
@@ -49,7 +49,7 @@ curl -fsSL https://github.com/igorkomladze-alt/__REPO__/raw/main/scripts/uninsta
 Выполнить в SSH-сессии на VPS с панелью. Пользователь сам выбирает судьбу данных. Вариант по умолчанию, в том числе Enter, сохраняет их для переустановки.
 
 ```bash
-curl -fsSL https://github.com/igorkomladze-alt/__REPO__/raw/main/scripts/uninstall-vps.sh | bash
+curl -fsSL https://github.com/igorkomladze-alt/panel_gut/raw/main/scripts/uninstall-vps.sh | bash
 ```
 
 ## Что где лежит
@@ -101,7 +101,7 @@ ssh -L 8797:127.0.0.1:8797 user@адрес-vps
 
 ## Проверка из локального источника
 
-Команда `curl | bash` сама клонирует `https://github.com/igorkomladze-alt/__REPO__.git` и запускает уже файл из этой копии. Пока адрес не опубликован, подставьте локальный raw-URL и локальный каталог репозитория. Для установки на Mac:
+Команда `curl | bash` сама клонирует `https://github.com/igorkomladze-alt/panel_gut.git` и запускает уже файл из этой копии. Пока адрес не опубликован, подставьте локальный raw-URL и локальный каталог репозитория. Для установки на Mac:
 
 ```bash
 curl -fsSL http://127.0.0.1:ПОРТ/scripts/install-macos.sh | GUTPANEL_REPO_URL=/путь/к/этой/копии bash
