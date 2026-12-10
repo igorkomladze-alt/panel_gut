@@ -1,0 +1,53 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Python / uv
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+dist/
+build/
+
+# Node / Vite
+node_modules/
+mac-frontend/dist/
+mac-frontend/.vite/
+*.tsbuildinfo
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# Local runtime state & databases
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+mac-backend/data/
+vps-agent/data/
+backups/
+
+# Secrets & environment files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+id_ed25519*
+id_rsa*
+
+# IDE / editors / local agent caches
+.vscode/
+.idea/
+*.swp
+*.swo
+.video_agent/
+.playwright-mcp/

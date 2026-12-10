@@ -1,0 +1,7 @@
+{
+  "forbidden_ips": [],
+  "forbidden_domains": [],
+  "forbidden_aliases": [],
+  "shared_hosts": [],
+  "shared_project_domains": []
+}
