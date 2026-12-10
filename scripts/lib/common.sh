@@ -209,6 +209,13 @@ gutpanel_start_panel() {
     gutpanel_say "Проверка: запуск новой версии специально прерван."
     return 1
   fi
+  local waited
+  for waited in 1 2 3 4 5 6 7 8 9 10; do
+    if ! gutpanel_port_busy; then
+      break
+    fi
+    sleep 0.3
+  done
   if gutpanel_port_busy; then
     gutpanel_die "Порт ${PORT} уже занят. Панель не запущена и чужой процесс не остановлен. Задайте свободный GUTPANEL_PORT."
   fi
@@ -448,23 +455,34 @@ def call(method, path, payload=None):
         body = resp.read().decode()
         return resp.status, json.loads(body) if body else {}
 
-status, servers = call("GET", "/api/servers")
+try:
+    status, servers = call("GET", "/api/servers")
+except urllib.error.HTTPError as exc:
+    print(f"Список серверов не прочитан: HTTP {exc.code}. Панель продолжает работать.")
+    sys.exit(0)
 existing = next((item for item in servers if item.get("ssh_alias") == "gutpanel-this-host"), None)
 if existing:
     server_id = existing["id"]
     print(f"Запись уже есть, id {server_id}. Новая не создаётся.")
 else:
-    code, created = call(
-        "POST",
-        "/api/servers",
-        {
-            "name": "Этот VPS",
-            "ssh_alias": "gutpanel-this-host",
-            "host": "127.0.0.1",
-            "agent_port": agent_port,
-            "notes": "Добавлен установщиком на этом же хосте",
-        },
-    )
+    try:
+        code, created = call(
+            "POST",
+            "/api/servers",
+            {
+                "name": "Этот VPS",
+                "ssh_alias": "gutpanel-this-host",
+                "host": "127.0.0.1",
+                "agent_port": agent_port,
+                "notes": "Добавлен установщиком на этом же хосте",
+            },
+        )
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode(errors="replace")
+        print(f"Запись сервера не создана: HTTP {exc.code}. Панель продолжает работать.")
+        print(detail)
+        print("Повторить: откройте панель и нажмите «Добавить сервер».")
+        sys.exit(0)
     server_id = created["id"]
     print(f"Создана запись {server_id}.")
 try:
@@ -544,13 +562,13 @@ gutpanel_install() {
 
 gutpanel_update() {
   gutpanel_prepare_paths
-  [[ -d "${APP_DIR}" ]] || gutpanel_die "Панель не установлена в ${HOME_DIR}. Сначала выполните установку."
   local src
   src="$(gutpanel_source_dir)"
   [[ -f "${src}/VERSION" ]] || gutpanel_die "В источнике ${src} нет VERSION."
   if [[ -f "${LOCK_FILE}" ]]; then
     gutpanel_restore_interrupted || gutpanel_die "Не удалось восстановить прерванное обновление."
   fi
+  [[ -d "${APP_DIR}" ]] || gutpanel_die "Панель не установлена в ${HOME_DIR}. Сначала выполните установку."
   local current target
   current="$(gutpanel_version_of "${APP_DIR}")"
   target="$(gutpanel_version_of "${src}")"
