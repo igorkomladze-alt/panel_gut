@@ -401,12 +401,16 @@ class KeeneticProfile(BaseModel):
         return clean
 
 
+RouterCore = Literal["xray", "mihomo", "none"]
+
+
 class KeeneticTestResult(BaseModel):
     reachable: bool
     ssh_target: str
     port: int
     configs_dir_exists: bool = False
     xkeen_installed: bool = False
+    active_core: RouterCore = "none"
     opt_disk: str = ""
     error: str | None = None
 

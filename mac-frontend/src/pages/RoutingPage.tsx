@@ -3,6 +3,14 @@ import QRCode from "qrcode";
 import { Check, Copy, Router, Save, Send, ShieldCheck, Smartphone, Wifi } from "lucide-react";
 import { api } from "../api/client";
 import { ConfirmDialog } from "../components/ui";
+import {
+  checkedTargetAfterProbe,
+  keeneticConfirmText,
+  keeneticPushBody,
+  routingApplyAllowed,
+  routingApplyBlockReason,
+  type RoutingTargetCheck,
+} from "../routing/applyReady";
 import type {
   ClientRecord,
   KeeneticProfile,
@@ -166,15 +174,22 @@ export function RoutingPage({ server }: RoutingPageProps) {
       await api.saveKeeneticProfile(keenetic);
       const res = await api.testKeenetic();
       setKeeneticTest(res);
-      setCheckedTargetKey(res.reachable ? targetKey : "");
-      if (res.reachable) {
-        setNotice(
-          `Keenetic доступен (${res.ssh_target}:${res.port}). Каталог конфигов: ${
-            res.configs_dir_exists ? "OK" : "не найден"
-          }, xkeen: ${res.xkeen_installed ? "установлен" : "не найден"}.`
-        );
-      } else {
+      const check: RoutingTargetCheck = {
+        reachable: res.reachable,
+        configsDirExists: res.configs_dir_exists,
+        xkeenInstalled: res.xkeen_installed,
+        activeCore: res.active_core ?? "none",
+        payload: "xray-json",
+      };
+      setCheckedTargetKey(checkedTargetAfterProbe(targetKey, check));
+      if (!res.reachable) {
         setError(res.error || "Роутер Keenetic недоступен по SSH");
+      } else if (!routingApplyAllowed(check)) {
+        setError(routingApplyBlockReason(check));
+      } else {
+        setNotice(
+          `Keenetic доступен (${res.ssh_target}:${res.port}). Каталог конфигов есть, XKeen установлен, ядро Xray.`
+        );
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Ошибка проверки Keenetic");
@@ -189,12 +204,14 @@ export function RoutingPage({ server }: RoutingPageProps) {
     setNotice(null);
     try {
       await api.saveKeeneticProfile(keenetic);
-      const res = await api.pushKeenetic({
-        client_id: keeneticClientId || null,
-        server_id: server?.id ?? null,
-        push_outbounds: pushOutbounds,
-        push_routing: pushRouting,
-      });
+      const res = await api.pushKeenetic(
+        keeneticPushBody({
+          clientId: keeneticClientId,
+          serverId: server?.id ?? null,
+          pushOutbounds: pushOutbounds,
+          pushRouting: pushRouting,
+        })
+      );
       if (res.ok) {
         setNotice(
           `Отправлено на Keenetic: ${res.pushed_files.join(", ")}.` +
@@ -212,6 +229,27 @@ export function RoutingPage({ server }: RoutingPageProps) {
   };
 
   const vpnCategories = categories.filter((c) => c.direction_hint === "vpn");
+  const selectedClient = clients.find((item) => item.id === keeneticClientId);
+  const targetCheck: RoutingTargetCheck = {
+    reachable: Boolean(keeneticTest?.reachable),
+    configsDirExists: Boolean(keeneticTest?.configs_dir_exists),
+    xkeenInstalled: Boolean(keeneticTest?.xkeen_installed),
+    activeCore: keeneticTest?.active_core ?? "none",
+    payload: "xray-json",
+  };
+  const applyReady = routingApplyAllowed(targetCheck) && checkedTargetKey === targetKey;
+  const confirmCopy = keeneticConfirmText({
+    sshTarget: keenetic.ssh_target,
+    port: keenetic.port,
+    configsDir: keenetic.configs_dir,
+    restartCommand: keenetic.restart_command,
+    fileNames: [
+      pushOutbounds ? "04_outbounds.json" : "",
+      pushRouting ? "05_routing.json" : "",
+    ],
+    serverName: server?.name ?? null,
+    clientName: selectedClient?.name ?? null,
+  });
   const keeneticHostPart = (
     keenetic.ssh_target.includes("@")
       ? keenetic.ssh_target.split("@").slice(1).join("@")
@@ -490,12 +528,12 @@ export function RoutingPage({ server }: RoutingPageProps) {
                 keeneticBusy !== null ||
                 Boolean(blockedAliasMatch) ||
                 (!pushOutbounds && !pushRouting) ||
-                !(keeneticTest?.reachable && checkedTargetKey === targetKey)
+                !applyReady
               }
               title={
-                keeneticTest?.reachable
+                applyReady
                   ? "Записать проверенные файлы на роутер"
-                  : "Сначала проверьте цель"
+                  : "Сначала проверьте цель: нужен каталог, XKeen и ядро Xray"
               }
               onClick={() => setConfirmPushOpen(true)}
               className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-zinc-700 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-300"
@@ -631,9 +669,9 @@ export function RoutingPage({ server }: RoutingPageProps) {
             />
             Бэкапить старые файлы перед заменой
           </label>
-          {keeneticTest?.reachable && (
+          {applyReady && (
             <span className="ml-auto rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
-              SSH OK · /opt: {keeneticTest.opt_disk || "ok"}
+              SSH OK · ядро Xray · /opt: {keeneticTest?.opt_disk || "ok"}
             </span>
           )}
         </div>
@@ -641,17 +679,8 @@ export function RoutingPage({ server }: RoutingPageProps) {
 
       <ConfirmDialog
         open={confirmPushOpen}
-        title={`Отправить конфиги XKeen на ${keenetic.ssh_target}:${keenetic.port}?`}
-        description={`Будут записаны ${[
-          pushOutbounds ? "04_outbounds.json" : null,
-          pushRouting ? "05_routing.json" : null,
-        ]
-          .filter(Boolean)
-          .join(" и ")} в ${keenetic.configs_dir}${
-          keenetic.restart_command !== "none"
-            ? `, после чего выполнится перезапуск (${keenetic.restart_command}).`
-            : "."
-        }`}
+        title={confirmCopy.title}
+        description={confirmCopy.description}
         confirmLabel="Отправить на Keenetic"
         busy={keeneticBusy === "push"}
         onConfirm={() => {

@@ -3239,10 +3239,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     status_code=400,
                     detail="Нет клиентов для генерации 04_outbounds.json. Сначала создайте клиента.",
                 )
-            srv = repo.get_server(payload.server_id) if payload.server_id else None
+            if not payload.server_id:
+                raise HTTPException(
+                    status_code=400,
+                    detail="VPS не выбран. Отправка остановлена.",
+                )
+            srv = repo.get_server(payload.server_id)
             if srv is None:
-                all_servers = repo.list_servers()
-                srv = all_servers[0] if all_servers else None
+                raise HTTPException(
+                    status_code=400,
+                    detail="Выбранный VPS не найден. Отправка остановлена.",
+                )
             bundle = await _build_export_for_client(client, srv, aggregate_all=False)
             outbounds_json = bundle.xkeen_04_outbounds_json
 

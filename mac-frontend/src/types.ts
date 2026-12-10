@@ -357,6 +357,7 @@ export interface KeeneticTestResult {
   port: number;
   configs_dir_exists: boolean;
   xkeen_installed: boolean;
+  active_core: "xray" | "mihomo" | "none";
   opt_disk: string;
   error: string | null;
 }
