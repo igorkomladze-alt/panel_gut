@@ -108,29 +108,141 @@ gutpanel_need_cmd() {
   command -v "$1" >/dev/null 2>&1
 }
 
-gutpanel_ensure_uv() {
-  if gutpanel_need_cmd uv; then
+gutpanel_prefer_installed_tools() {
+  if [[ -d "${HOME}/.local/bin" ]]; then
+    case ":${PATH}:" in
+      *":${HOME}/.local/bin:"*) ;;
+      *) export PATH="${HOME}/.local/bin:${PATH}" ;;
+    esac
+  fi
+  if [[ -d "${HOME}/.local/node/bin" ]]; then
+    case ":${PATH}:" in
+      *":${HOME}/.local/node/bin:"*) ;;
+      *) export PATH="${HOME}/.local/node/bin:${PATH}" ;;
+    esac
+  fi
+}
+
+gutpanel_python_ready() {
+  command -v python3 >/dev/null 2>&1 || return 1
+  python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 12) else 1)'
+}
+
+# Prints a comma-separated list. Status 1 means nothing is missing.
+gutpanel_missing_packages() {
+  local missing=()
+  gutpanel_python_ready || missing+=("Python 3.12")
+  gutpanel_need_cmd node || missing+=("Node.js")
+  gutpanel_need_cmd npm || missing+=("npm")
+  gutpanel_need_cmd uv || missing+=("uv")
+  gutpanel_need_cmd curl || missing+=("curl")
+  gutpanel_need_cmd rsync || missing+=("rsync")
+  if [[ ${#missing[@]} -eq 0 ]]; then
+    return 1
+  fi
+  local joined="" item
+  for item in "${missing[@]}"; do
+    if [[ -z "${joined}" ]]; then
+      joined="${item}"
+    else
+      joined="${joined}, ${item}"
+    fi
+  done
+  printf '%s\n' "${joined}"
+}
+
+gutpanel_install_with_package_manager() {
+  local pkg="$1"
+  if [[ "$(uname -s)" == "Darwin" ]] && gutpanel_need_cmd brew; then
+    brew install "${pkg}"
     return
   fi
-  gutpanel_say "Для панели нужен uv (менеджер Python)."
-  gutpanel_say "Установить uv в домашний каталог? [д/Н]"
-  local reply=""
-  reply="$(gutpanel_read_tty || true)"
-  if ! gutpanel_is_yes "${reply}"; then
-    gutpanel_die "uv не установлен. Повторите команду после установки uv."
+  if [[ "$(uname -s)" == "Linux" && "$(id -u)" -eq 0 ]] && gutpanel_need_cmd apt-get; then
+    DEBIAN_FRONTEND=noninteractive apt-get update -y
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${pkg}"
+    return
   fi
-  curl -fsSL https://astral.sh/uv/install.sh | sh
+  gutpanel_die "Пакет ${pkg} не найден, а поставить его отсюда нельзя: нужен Homebrew на Mac или apt от root на Linux."
+}
+
+gutpanel_install_uv() {
+  gutpanel_need_cmd curl || gutpanel_install_with_package_manager curl
+  mkdir -p "${HOME}/.local/bin"
+  INSTALLER_NO_MODIFY_PATH=1 UV_INSTALL_DIR="${HOME}/.local/bin" \
+    sh -c 'curl -fsSL https://astral.sh/uv/install.sh | sh'
   export PATH="${HOME}/.local/bin:${PATH}"
-  gutpanel_need_cmd uv || gutpanel_die "uv не появился в PATH после установки."
+}
+
+gutpanel_install_python() {
+  gutpanel_need_cmd uv || gutpanel_install_uv
+  uv python install 3.12
+  local py
+  py="$(uv python find 3.12)"
+  [[ -n "${py}" && -x "${py}" ]] || gutpanel_die "uv не показал исполняемый Python 3.12."
+  mkdir -p "${HOME}/.local/bin"
+  ln -sfn "${py}" "${HOME}/.local/bin/python3"
+  export PATH="${HOME}/.local/bin:${PATH}"
+}
+
+gutpanel_install_node() {
+  gutpanel_need_cmd curl || gutpanel_install_with_package_manager curl
+  local os arch ver url dest
+  os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+  case "$(uname -m)" in
+    x86_64|amd64) arch="x64" ;;
+    aarch64|arm64) arch="arm64" ;;
+    *) gutpanel_die "Для процессора $(uname -m) готовой сборки Node.js нет." ;;
+  esac
+  ver="${GUTPANEL_NODE_VERSION:-v22.24.0}"
+  url="https://nodejs.org/dist/${ver}/node-${ver}-${os}-${arch}.tar.gz"
+  dest="${HOME}/.local/node"
+  rm -rf "${dest}"
+  mkdir -p "${dest}"
+  curl -fsSL "${url}" | tar -xz -C "${dest}" --strip-components=1
+  export PATH="${dest}/bin:${PATH}"
+}
+
+gutpanel_install_selected() {
+  local list="$1"
+  case ", ${list}," in
+    *", curl,"*) gutpanel_need_cmd curl || gutpanel_install_with_package_manager curl ;;
+  esac
+  case ", ${list}," in
+    *", uv,"*) gutpanel_need_cmd uv || gutpanel_install_uv ;;
+  esac
+  case ", ${list}," in
+    *", Python 3.12,"*) gutpanel_python_ready || gutpanel_install_python ;;
+  esac
+  case ", ${list}," in
+    *", Node.js,"*|*", npm,"*)
+      if ! gutpanel_need_cmd node || ! gutpanel_need_cmd npm; then
+        gutpanel_install_node
+      fi
+      ;;
+  esac
+  case ", ${list}," in
+    *", rsync,"*) gutpanel_need_cmd rsync || gutpanel_install_with_package_manager rsync ;;
+  esac
 }
 
 gutpanel_ensure_tools() {
-  gutpanel_need_cmd python3 || gutpanel_die "Нужен python3 3.12 или новее."
-  gutpanel_need_cmd node || gutpanel_die "Нужен Node.js."
-  gutpanel_need_cmd npm || gutpanel_die "Нужен npm."
-  gutpanel_need_cmd curl || gutpanel_die "Нужен curl."
-  gutpanel_ensure_uv
-  gutpanel_need_cmd rsync || gutpanel_die "Нужен rsync."
+  gutpanel_prefer_installed_tools
+  local missing=""
+  if ! missing="$(gutpanel_missing_packages)"; then
+    return
+  fi
+  gutpanel_say "Для запуска панели не хватает: ${missing}."
+  gutpanel_say "Установить только эти пакеты? [д/Н]"
+  local reply=""
+  reply="$(gutpanel_read_tty || true)"
+  if ! gutpanel_is_yes "${reply}"; then
+    gutpanel_die "Пакеты не установлены. Установка панели не начата."
+  fi
+  gutpanel_install_selected "${missing}"
+  gutpanel_prefer_installed_tools
+  if missing="$(gutpanel_missing_packages)"; then
+    gutpanel_die "После установки всё ещё нет: ${missing}."
+  fi
 }
 
 gutpanel_copy_tree() {
