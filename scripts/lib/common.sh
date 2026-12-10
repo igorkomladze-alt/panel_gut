@@ -5,6 +5,14 @@
 
 set -euo pipefail
 
+if [[ -n "${GUTPANEL_FETCHED_SRC:-}" ]]; then
+  trap 'rm -rf "${GUTPANEL_FETCHED_SRC}"' EXIT
+fi
+
+gutpanel_agent_install_allowed() {
+  [[ "$(uname -s)" == "Linux" && "$(id -u)" -eq 0 ]]
+}
+
 gutpanel_platform() {
   if [[ -n "${GUTPANEL_PLATFORM:-}" ]]; then
     printf '%s\n' "${GUTPANEL_PLATFORM}"
@@ -428,14 +436,14 @@ gutpanel_register_this_host() {
   gutpanel_say "- запись сервера в базе панели, алиас gutpanel-this-host, адрес 127.0.0.1;"
   gutpanel_say "- vps-agent на 127.0.0.1:${agent_port}, если его ещё нет."
   gutpanel_say "Ключи из ~/.ssh не копируются. Общий SSH config и known_hosts не меняются."
-  if [[ "$(uname -s)" == "Linux" && "$(id -u)" -eq 0 && "${GUTPANEL_RUN_AGENT_INSTALL:-}" == "1" ]]; then
+  if gutpanel_agent_install_allowed; then
     gutpanel_say "Запускаю vps-agent/install.sh."
     if ! bash "${APP_DIR}/vps-agent/install.sh"; then
       gutpanel_say "Агент не установился. Панель остаётся доступной."
-      gutpanel_say "Повторить подключение: снова выполните команду установки на VPS и ответьте «д»."
+      gutpanel_say "Повторить: снова выполните команду установки на VPS от root и ответьте «д»."
     fi
   else
-    gutpanel_say "Установщик агента на этой системе не запускался: он ставит Docker-контейнер только на Linux от root и только вместе с GUTPANEL_RUN_AGENT_INSTALL=1."
+    gutpanel_say "Контейнер vps-agent ответ «Да» ставит только от root на Linux ($(uname -s), uid $(id -u)). Сейчас контейнер не ставится. Запись сервера создаётся, связь проверяется."
   fi
   python3 - "${PORT}" "${agent_port}" <<'PY'
 import json
