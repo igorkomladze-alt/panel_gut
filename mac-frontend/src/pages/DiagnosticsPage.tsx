@@ -121,7 +121,13 @@ export function DiagnosticsPage({
   const [wdTgEnabled, setWdTgEnabled] = useState(false);
   const [wdInterval, setWdInterval] = useState(60);
   const [loading, setLoading] = useState(false);
-  const [autoRefresh, setAutoRefresh] = useState(true);
+  const [autoRefresh, setAutoRefresh] = useState(() => {
+    try {
+      return window.localStorage.getItem("gutpanel.diagnosticsAutoRefresh") !== "0";
+    } catch {
+      return true;
+    }
+  });
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [sshPorts, setSshPorts] = useState<Record<string, string>>({});
@@ -132,6 +138,16 @@ export function DiagnosticsPage({
   } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const toggleAutoRefresh = () => {
+    const next = !autoRefresh;
+    setAutoRefresh(next);
+    try {
+      window.localStorage.setItem("gutpanel.diagnosticsAutoRefresh", next ? "1" : "0");
+    } catch {
+      // The switch stays usable if browser storage is unavailable.
+    }
+  };
 
   const loadFleet = useCallback(async (forceSecurity = false, silent = false) => {
     if (!silent) setLoading(true);
@@ -335,7 +351,8 @@ export function DiagnosticsPage({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => setAutoRefresh((v) => !v)}
+            onClick={toggleAutoRefresh}
+            aria-pressed={autoRefresh}
             className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium transition ${
               autoRefresh
                 ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"

@@ -104,7 +104,7 @@ def get_bbr_status() -> dict[str, object]:
 MAX_BACKUP_ARCHIVE_BYTES = 50 * 1024 * 1024  # 50 MiB compressed
 MAX_BACKUP_UNCOMPRESSED_BYTES = 200 * 1024 * 1024  # 200 MiB uncompressed
 PRE_RESTORE_SNAPSHOT_NAME = ".pre_restore_snapshot.tar.gz"
-EXCLUDED_BACKUP_ROOT_NAMES = {".agent_token", PRE_RESTORE_SNAPSHOT_NAME}
+EXCLUDED_BACKUP_ROOT_NAMES = {".agent_token", "agent.sock", PRE_RESTORE_SNAPSHOT_NAME}
 EXCLUDED_BACKUP_SUBPATHS: tuple[tuple[str, ...], ...] = (
     ("adguard", "work"),
     ("letsencrypt", "accounts"),

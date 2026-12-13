@@ -35,6 +35,38 @@ def test_db_and_dir_permissions_are_restricted(tmp_path: Path) -> None:
     assert stat.S_IMODE(os.stat(db_file).st_mode) == 0o600
 
 
+def test_installed_linux_panel_authenticates_web_and_preserves_bot_auth(tmp_path: Path) -> None:
+    password_file = tmp_path / "panel-password"
+    password = "b" * 64
+    password_file.write_text(password + "\n", encoding="ascii")
+    settings = Settings(
+        db_path=tmp_path / "data" / "vpspanel.db",
+        panel_password_file=password_file,
+        bot_api_token="test-bot",
+        enable_watchdog=False,
+    )
+    with TestClient(create_app(settings), base_url="http://127.0.0.1:8797") as client:
+        assert client.get("/api/health").status_code == 200
+        denied = client.get("/api/servers")
+        assert denied.status_code == 401
+        assert denied.headers["www-authenticate"] == 'Basic realm="GutPanel"'
+        assert client.get("/").status_code == 401
+        assert client.get("/api/servers", auth=("gutpanel", "wrong")).status_code == 401
+        assert client.get("/api/servers", auth=("gutpanel", password)).json() == []
+        assert client.get("/api/bot/v1/health", auth=("gutpanel", password)).status_code == 401
+        assert client.get("/api/bot/v1/health", headers={"Authorization": "Bearer test-bot"}).status_code == 200
+
+
+@pytest.mark.parametrize("contents", [None, "invalid password"])
+def test_configured_panel_password_fails_closed(tmp_path: Path, contents: str | None) -> None:
+    password_file = tmp_path / "panel-password"
+    if contents is not None:
+        password_file.write_text(contents, encoding="ascii")
+    settings = Settings(db_path=tmp_path / "vpspanel.db", panel_password_file=password_file)
+    with pytest.raises(RuntimeError, match="Файл пароля панели"):
+        create_app(settings)
+
+
 def test_csrf_and_host_guard_blocks_cross_site_mutations(tmp_path: Path) -> None:
     _, client = _make_app_and_client(tmp_path)
 

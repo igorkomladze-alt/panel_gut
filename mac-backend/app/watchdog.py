@@ -16,6 +16,7 @@ from app.db import ServerRead, ServerRepository, SettingsRepository, TunnelStatu
 from app.fleet import FleetHealthReport, FleetServerHealth, collect_fleet_health
 from app.proxy import AgentProxyClient
 from app.ssh import SSHTunnelManager, fetch_agent_token_via_ssh
+from app.ssh.tunnel import LOCAL_AGENT_ALIAS
 
 logger = logging.getLogger(__name__)
 
@@ -165,8 +166,9 @@ class WatchdogService:
             return await self._connect_server_fn(srv)
         st = await self.tunnels.connect(srv.id, srv.ssh_alias, srv.agent_port)
         if st.state == "connected" and st.local_port is not None:
-            token = await fetch_agent_token_via_ssh(srv.ssh_alias)
-            self.proxy.set_port_token(st.local_port, token)
+            if srv.ssh_alias != LOCAL_AGENT_ALIAS:
+                token = await fetch_agent_token_via_ssh(srv.ssh_alias)
+                self.proxy.set_port_token(st.local_port, token)
             if st.agent_healthy:
                 auth_ok, auth_err = await self.proxy.verify_auth(st.local_port)
                 if not auth_ok:
@@ -386,20 +388,20 @@ class WatchdogService:
                 if local_port is not None:
                     healthy = await self.tunnels.check_agent_health(local_port)
                     if healthy:
-                        auth_ok, _ = await self.proxy.verify_auth(local_port)
-                        if not auth_ok:
+                        auth_ok, auth_err = await self.proxy.verify_auth(local_port)
+                        if not auth_ok and srv.ssh_alias != LOCAL_AGENT_ALIAS:
                             token = await fetch_agent_token_via_ssh(srv.ssh_alias)
                             self.proxy.set_port_token(local_port, token)
                             auth_ok, auth_err = await self.proxy.verify_auth(local_port)
-                            if not auth_ok:
-                                healthy = False
-                                self._record_event(
-                                    srv.id,
-                                    srv.name,
-                                    "fail",
-                                    f"Ошибка авторизации {srv.name}",
-                                    auth_err or "vps-agent отклонил запрос (401)",
-                                )
+                        if not auth_ok:
+                            healthy = False
+                            self._record_event(
+                                srv.id,
+                                srv.name,
+                                "fail",
+                                f"Ошибка авторизации {srv.name}",
+                                auth_err or "vps-agent отклонил запрос (401)",
+                            )
                     if not healthy:
                         await self._disconnect_server(srv.id)
                         needs_reconnect = True

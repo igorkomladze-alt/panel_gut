@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import copy
 import logging
 import os
@@ -103,6 +104,7 @@ from app.ssh import (
 )
 from app.ssh.bootstrap import cleanup_vps_via_ssh, disable_bbr_via_ssh
 from app.ssh.keenetic import validate_keenetic_target
+from app.ssh.tunnel import LOCAL_AGENT_ALIAS
 from app.subscriptions import (
     build_multi_server_subscription_bundle,
     build_subscription_bundle,
@@ -271,6 +273,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     cfg = settings or get_settings()
     from app.ssh.safety import configure_protected_hosts
 
+    panel_credentials: bytes | None = None
+    if cfg.panel_password_file is not None:
+        try:
+            panel_password = cfg.panel_password_file.read_text(encoding="ascii").strip()
+            if len(panel_password) == 64 and all(char in "0123456789abcdef" for char in panel_password):
+                panel_credentials = base64.b64encode(f"gutpanel:{panel_password}".encode("ascii"))
+        except (OSError, UnicodeError):
+            pass
+        if panel_credentials is None:
+            raise RuntimeError("Файл пароля панели недоступен или имеет неверный формат.")
+
     hosts_path = cfg.protected_hosts_path or (cfg.db_path.parent / "protected-hosts.json")
     configure_protected_hosts(hosts_path)
     db = Database(cfg.db_path)
@@ -282,12 +295,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     cascades_repo = CascadeRepository(db)
     settings_repo = SettingsRepository(db)
     backups_root = cfg.db_path.parent / "backups"
+    local_agent_socket = cfg.local_agent_data_dir / "agent.sock" if cfg.local_agent_data_dir else None
     tunnels = SSHTunnelManager(
         port_start=cfg.tunnel_port_start,
         port_end=cfg.tunnel_port_end,
         state_file=cfg.db_path.parent / "tunnels.json",
+        local_agent_socket=local_agent_socket,
+        local_agent_port=cfg.local_agent_port,
     )
-    proxy = AgentProxyClient(timeout=cfg.agent_timeout_seconds)
+    proxy = AgentProxyClient(
+        timeout=cfg.agent_timeout_seconds,
+        local_agent_socket=local_agent_socket,
+        local_agent_port=cfg.local_agent_port,
+    )
     jobs = InstallJobManager()
     bg_tasks: set[asyncio.Task[Any]] = set()
 
@@ -376,13 +396,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> TunnelStatus:
         st = await tunnels.connect(srv.id, srv.ssh_alias, srv.agent_port)
         if st.state == "connected" and st.local_port is not None:
-            token = await fetch_agent_token_via_ssh(srv.ssh_alias)
-            proxy.set_port_token(st.local_port, token)
+            same_host = srv.ssh_alias == LOCAL_AGENT_ALIAS
+            token = None
+            if not same_host:
+                token = await fetch_agent_token_via_ssh(srv.ssh_alias)
+                proxy.set_port_token(st.local_port, token)
             if st.agent_healthy:
                 auth_ok, auth_err = await proxy.verify_auth(st.local_port)
                 if not auth_ok:
                     st.agent_healthy = False
-                    if token is None:
+                    if same_host:
+                        st.last_error = auth_err or "Не удалось авторизоваться у локального vps-agent."
+                    elif token is None:
                         st.last_error = (
                             f"{auth_err or 'Ошибка авторизации vps-agent (401)'} — "
                             f"не удалось прочитать /opt/vpspanel/data/.agent_token по SSH "
@@ -523,10 +548,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 status_code=403,
                 content={"detail": "Недопустимый заголовок Host"},
             )
+        path = request.url.path
+        is_bot_api = path.startswith("/api/bot/v1/")
+        is_health = request.method == "GET" and path == "/api/health"
+        if panel_credentials is not None and not is_health and not is_bot_api:
+            scheme, _, supplied = (request.headers.get("authorization") or "").partition(" ")
+            if scheme.lower() != "basic" or not secrets.compare_digest(
+                supplied.strip().encode("utf-8"), panel_credentials
+            ):
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Требуется вход в GutPanel"},
+                    headers={"WWW-Authenticate": 'Basic realm="GutPanel"'},
+                )
         if (
             request.method in {"POST", "PUT", "PATCH", "DELETE"}
-            and request.url.path.startswith("/api/")
-            and not request.url.path.startswith("/api/bot/v1/")
+            and path.startswith("/api/")
+            and not is_bot_api
         ):
             sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
             if sec_fetch_site and sec_fetch_site not in {"same-origin", "same-site", "none"}:

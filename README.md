@@ -11,14 +11,26 @@
 macOS, в Терминале:
 
 ```bash
-curl -fsSL https://github.com/igorkomladze-alt/panel_gut/raw/v0.4.1/scripts/install-macos.sh | bash
+(
+  script="$(mktemp "${TMPDIR:-/tmp}/gutpanel.XXXXXX")" || exit
+  trap 'rm -f -- "$script"' EXIT
+  curl -fsSL "https://github.com/igorkomladze-alt/panel_gut/raw/refs/tags/v0.4.2/scripts/install-macos.sh" -o "$script" && bash < "$script"
+)
 ```
 
 Linux, в SSH-сессии:
 
 ```bash
-curl -fsSL https://github.com/igorkomladze-alt/panel_gut/raw/v0.4.1/scripts/install-vps.sh | bash
+(
+  script="$(mktemp "${TMPDIR:-/tmp}/gutpanel.XXXXXX")" || exit
+  trap 'rm -f -- "$script"' EXIT
+  curl -fsSL "https://github.com/igorkomladze-alt/panel_gut/raw/refs/tags/v0.4.2/scripts/install-vps.sh" -o "$script" && bash < "$script"
+)
 ```
+
+После установки на Linux откройте панель через SSH-проброс, который покажет установщик.
+В окне входа введите логин `gutpanel` и пароль из файла `state/panel-password` на VPS.
+Установщик покажет полный путь к файлу. Пароль сохраняется при обновлении.
 
 ### Требования панели
 
@@ -28,31 +40,54 @@ Python 3.12, Node.js, npm и uv. Одинаково на macOS и Linux. У па
 
 Ubuntu 22.04 или 24.04 и KVM.
 
+Если панель и агент работают на одном VPS, запись «Этот VPS» подключается через Unix-сокет.
+После обновления панели со старого выпуска обновите и местный агент, запустив
+`app/vps-agent/install.sh` из каталога установки панели от root.
+
 <details>
 <summary>Обновление и удаление</summary>
+
+Команды загружают код из тега указанного релиза. Если обновление прервалось, повторите ту же команду.
+Установщик восстановит предыдущую версию и данные перед новой попыткой.
 
 Обновить на macOS. Настройки и добавленные серверы сохраняются.
 
 ```bash
-curl -fsSL https://github.com/igorkomladze-alt/panel_gut/raw/v0.4.1/scripts/update-macos.sh | bash
+(
+  script="$(mktemp "${TMPDIR:-/tmp}/gutpanel.XXXXXX")" || exit
+  trap 'rm -f -- "$script"' EXIT
+  curl -fsSL "https://github.com/igorkomladze-alt/panel_gut/raw/refs/tags/v0.4.2/scripts/update-macos.sh" -o "$script" && bash < "$script"
+)
 ```
 
 Обновить на Linux. Настройки и добавленные серверы сохраняются.
 
 ```bash
-curl -fsSL https://github.com/igorkomladze-alt/panel_gut/raw/v0.4.1/scripts/update-vps.sh | bash
+(
+  script="$(mktemp "${TMPDIR:-/tmp}/gutpanel.XXXXXX")" || exit
+  trap 'rm -f -- "$script"' EXIT
+  curl -fsSL "https://github.com/igorkomladze-alt/panel_gut/raw/refs/tags/v0.4.2/scripts/update-vps.sh" -o "$script" && bash < "$script"
+)
 ```
 
 Удалить с macOS. По умолчанию, в том числе Enter, данные сохраняются.
 
 ```bash
-curl -fsSL https://github.com/igorkomladze-alt/panel_gut/raw/v0.4.1/scripts/uninstall-macos.sh | bash
+(
+  script="$(mktemp "${TMPDIR:-/tmp}/gutpanel.XXXXXX")" || exit
+  trap 'rm -f -- "$script"' EXIT
+  curl -fsSL "https://github.com/igorkomladze-alt/panel_gut/raw/refs/tags/v0.4.2/scripts/uninstall-macos.sh" -o "$script" && bash < "$script"
+)
 ```
 
 Удалить с Linux. По умолчанию, в том числе Enter, данные сохраняются.
 
 ```bash
-curl -fsSL https://github.com/igorkomladze-alt/panel_gut/raw/v0.4.1/scripts/uninstall-vps.sh | bash
+(
+  script="$(mktemp "${TMPDIR:-/tmp}/gutpanel.XXXXXX")" || exit
+  trap 'rm -f -- "$script"' EXIT
+  curl -fsSL "https://github.com/igorkomladze-alt/panel_gut/raw/refs/tags/v0.4.2/scripts/uninstall-vps.sh" -o "$script" && bash < "$script"
+)
 ```
 
 </details>

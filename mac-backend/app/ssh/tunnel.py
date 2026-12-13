@@ -14,10 +14,11 @@ from pathlib import Path
 import httpx
 
 from app.db.models import TunnelStatus, validate_ssh_alias
+from app.proxy.agent_client import agent_http_client
 from app.ssh.safety import assert_target_allowed
 
 
-# Same-host agent. The panel talks to 127.0.0.1 directly and does not open SSH.
+# Same-host agent. The packaged Linux panel uses a private Unix socket.
 LOCAL_AGENT_ALIAS = "gutpanel-this-host"
 
 
@@ -42,11 +43,15 @@ class SSHTunnelManager:
         port_end: int = 17999,
         health_timeout: float = 2.0,
         state_file: Path | None = None,
+        local_agent_socket: Path | None = None,
+        local_agent_port: int = 7777,
     ) -> None:
         self.port_start = port_start
         self.port_end = port_end
         self.health_timeout = health_timeout
         self.state_file = state_file
+        self._local_agent_socket = local_agent_socket
+        self._local_agent_port = local_agent_port
         self._tunnels: dict[str, _ManagedTunnel] = {}
         self._manually_disconnected: set[str] = set()
         self._lock = asyncio.Lock()
@@ -154,6 +159,8 @@ class SSHTunnelManager:
 
     def _allocate_local_port(self) -> int:
         used = {t.local_port for t in self._tunnels.values()}
+        if self._local_agent_socket is not None:
+            used.add(self._local_agent_port)
         for port in range(self.port_start, self.port_end + 1):
             if port in used:
                 continue
@@ -192,8 +199,9 @@ class SSHTunnelManager:
 
     async def check_agent_health(self, local_port: int) -> bool:
         url = f"http://127.0.0.1:{local_port}/api/health"
+        socket_path = self._local_agent_socket if local_port == self._local_agent_port else None
         try:
-            async with httpx.AsyncClient(timeout=self.health_timeout, trust_env=False) as client:
+            async with agent_http_client(self.health_timeout, socket_path) as client:
                 resp = await client.get(url)
                 return resp.status_code == 200
         except httpx.HTTPError:
@@ -206,9 +214,11 @@ class SSHTunnelManager:
         remote_port: int = 7777,
     ) -> TunnelStatus:
         alias = validate_ssh_alias(ssh_alias)
-        assert_target_allowed(ssh_alias=alias)
         if alias == LOCAL_AGENT_ALIAS:
+            assert_target_allowed(host=alias)
+            assert_target_allowed(host="127.0.0.1")
             return await self._connect_direct(server_id, alias, remote_port)
+        assert_target_allowed(ssh_alias=alias)
         async with self._lock:
             self._manually_disconnected.discard(server_id)
             existing = self._tunnels.get(server_id)
@@ -282,9 +292,20 @@ class SSHTunnelManager:
             return self._to_status(managed, healthy)
 
     async def _connect_direct(self, server_id: str, alias: str, remote_port: int) -> TunnelStatus:
-        """Reach an agent that already listens on this machine. No SSH process is started."""
+        """Reach the local agent without an SSH session."""
         async with self._lock:
             self._manually_disconnected.discard(server_id)
+            if self._local_agent_socket is not None and remote_port != self._local_agent_port:
+                self._tunnels.pop(server_id, None)
+                return TunnelStatus(
+                    server_id=server_id,
+                    state="error",
+                    last_error=f"Для локального vps-agent настроен порт {self._local_agent_port}.",
+                )
+            if any(t.local_port == remote_port for key, t in self._tunnels.items() if key != server_id):
+                return TunnelStatus(
+                    server_id=server_id, state="error", last_error="Порт уже используется другим подключением."
+                )
             managed = _ManagedTunnel(
                 server_id=server_id,
                 ssh_alias=alias,
@@ -300,9 +321,8 @@ class SSHTunnelManager:
                 managed.last_error = None
             else:
                 managed.state = "error"
-                managed.last_error = (
-                    f"Агент на 127.0.0.1:{remote_port} не ответил на /api/health"
-                )
+                target = self._local_agent_socket or f"127.0.0.1:{remote_port}"
+                managed.last_error = f"Локальный агент ({target}) не ответил на /api/health."
             return self._to_status(managed, healthy)
 
     async def disconnect(self, server_id: str, *, manual: bool = True) -> TunnelStatus:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -18,9 +19,12 @@ class Settings(BaseSettings):
     host: str = "127.0.0.1"
     port: int = 8797
     db_path: Path = BASE_DIR / "data" / "vpspanel.db"
+    panel_password_file: Path | None = None
     protected_hosts_path: Path | None = None
     ssh_config_path: Path = Path.home() / ".ssh" / "config"
     default_agent_port: int = 7777
+    local_agent_data_dir: Path | None = None
+    local_agent_port: int = Field(default=7777, ge=1, le=65535)
     tunnel_port_start: int = 17700
     tunnel_port_end: int = 17999
     agent_timeout_seconds: float = 15.0

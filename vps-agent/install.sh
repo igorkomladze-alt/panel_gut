@@ -118,8 +118,10 @@ start_container() {
         -e VPSAGENT_DATA_DIR=/data \
         -e VPSAGENT_HOST_DATA_DIR="${DATA_DIR}" \
         -e VPSAGENT_API_TOKEN_FILE=/data/.agent_token \
+        -e VPSAGENT_PORT="${AGENT_PORT}" \
         "${image}" \
-        uvicorn app.main:app --host 127.0.0.1 --port "${AGENT_PORT}" >/dev/null
+        sh -c 'if [ -f /app/app/serve.py ]; then exec python -m app.serve; fi
+               exec uvicorn app.main:app --host 127.0.0.1 --port "$VPSAGENT_PORT"' >/dev/null
 }
 
 wait_for_health() {
