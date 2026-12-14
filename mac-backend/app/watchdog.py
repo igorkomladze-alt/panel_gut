@@ -335,31 +335,21 @@ class WatchdogService:
         curr = srv.overall
         self._last_overall[srv.server_id] = curr
 
-        if prev is None:
-            # First observation after startup: alert only on hard failure
-            if curr == "fail":
-                top_issue = srv.issues[0].title if srv.issues else srv.summary_text
-                ev = self._record_event(
-                    srv.server_id,
-                    srv.name,
-                    "fail",
-                    f"Проблема на {srv.name}",
-                    top_issue,
-                )
-                await self._dispatch_alert(cfg, f"🔴 GutPanel: {srv.name}", top_issue)
-                return ev
-            return None
-
         if prev != "fail" and curr == "fail":
-            top_issue = srv.issues[0].title if srv.issues else srv.summary_text
+            top_issue = next(
+                (issue.title for issue in srv.issues if issue.severity == "fail"),
+                srv.summary_text,
+            )
+            event_title = f"Проблема на {srv.name}" if prev is None else f"Сбой на {srv.name}"
+            alert_title = f"🔴 GutPanel: {srv.name}" if prev is None else f"🔴 GutPanel: сбой на {srv.name}"
             ev = self._record_event(
                 srv.server_id,
                 srv.name,
                 "fail",
-                f"Сбой на {srv.name}",
+                event_title,
                 top_issue,
             )
-            await self._dispatch_alert(cfg, f"🔴 GutPanel: сбой на {srv.name}", top_issue)
+            await self._dispatch_alert(cfg, alert_title, top_issue)
             return ev
 
         if prev == "fail" and curr == "ok":

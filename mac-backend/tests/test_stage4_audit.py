@@ -3,12 +3,14 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.db.models import CascadeCreate, ServerCreate, TunnelStatus
-from app.fleet import _inspect_single_server, probe_server_from_mac
+from app.fleet import MacProbeResult, _inspect_single_server, collect_fleet_health, probe_server_from_mac
 from app.main import create_app
+from app.proxy import AgentProxyError
 from app.ssh.bootstrap import ServerSecurityStatus
 
 
@@ -99,6 +101,78 @@ async def test_fleet_probe_not_configured_is_offline_not_fail(tmp_path: Path) ->
         assert health.overall == "offline"
         assert health.from_mac.status == "not_configured"
         assert not any(i.id == "rf_probe_443" for i in health.issues)
+
+
+@pytest.mark.parametrize(
+    ("snapshot_error", "metrics_error", "doctor_failure", "probe_failure", "overall", "issue_ids"),
+    [
+        (None, None, False, False, "ok", []),
+        (504, None, False, False, "warn", ["agent_diagnostics_incomplete"]),
+        (504, 502, False, False, "fail", ["agent_unreachable"]),
+        (504, None, False, True, "fail", ["agent_diagnostics_incomplete", "rf_probe_443"]),
+        (404, None, False, False, "warn", ["agent_diagnostics_incomplete"]),
+        (404, None, True, False, "fail", ["doctor_data_dir", "agent_diagnostics_incomplete"]),
+    ],
+)
+async def test_watchdog_confirms_diagnostics_failure_with_metrics(
+    tmp_path: Path,
+    snapshot_error: int | None,
+    metrics_error: int | None,
+    doctor_failure: bool,
+    probe_failure: bool,
+    overall: str,
+    issue_ids: list[str],
+) -> None:
+    app = _make_app(tmp_path)
+    state = app.state
+    srv = state.repo.create_server(ServerCreate(name="Lab", ssh_alias="lab-stats"))
+    tunnel = TunnelStatus(server_id=srv.id, state="connected", local_port=17700)
+    metrics = {"cpu_percent": 42.0, "memory": {"percent": 23.0}, "disk": {"percent": 11.0}}
+    checks = [{"id": "data_dir", "status": "fail", "title": "Data dir"}] if doctor_failure else []
+    mac_probe = MacProbeResult(status="fail" if probe_failure else "ok", tcp_443_ok=not probe_failure)
+    security = ServerSecurityStatus(ssh_alias=srv.ssh_alias, reachable=False)
+
+    async def agent_request(local_port, method, path, *, timeout_override):
+        assert local_port == 17700 and method == "GET"
+        if path == "api/snapshot":
+            if snapshot_error is not None:
+                raise AgentProxyError(snapshot_error, "snapshot failed")
+            return {"metrics": metrics, "services": [], "doctor": {"checks": []}, "bbr": {}}
+        if path == "api/system/metrics":
+            assert timeout_override == (12.0 if snapshot_error == 404 else 5.0)
+            if metrics_error is not None:
+                raise AgentProxyError(metrics_error, "metrics failed")
+            return metrics
+        if path == "api/services":
+            return []
+        if path == "api/doctor":
+            return {"checks": checks}
+        if path == "api/tools/bbr":
+            raise AgentProxyError(504, "BBR timed out")
+        raise AssertionError(path)
+
+    with (
+        patch.object(state.tunnels, "get_status", new=AsyncMock(return_value=tunnel)),
+        patch.object(state.tunnels, "get_local_port", return_value=17700),
+        patch.object(state.proxy, "request", side_effect=agent_request) as request,
+        patch("app.fleet.probe_server_from_mac", new=AsyncMock(return_value=mac_probe)),
+        patch("app.fleet._get_cached_security", new=AsyncMock(return_value=security)),
+        patch.object(state.watchdog, "_dispatch_alert", new_callable=AsyncMock) as dispatch,
+    ):
+        report = await collect_fleet_health(state.repo, state.tunnels, state.proxy)
+        alerts = await state.watchdog.evaluate_health_report(report)
+
+    health = report.servers[0]
+    assert health.overall == overall
+    assert [issue.id for issue in health.issues] == issue_ids
+    assert health.cpu_percent == (None if metrics_error is not None else 42.0)
+    assert [event.level for event in alerts] == (["fail"] if overall == "fail" else [])
+    assert dispatch.await_count == len(alerts)
+    if alerts:
+        assert alerts[0].detail == next(issue.title for issue in health.issues if issue.severity == "fail")
+    paths = [call.args[2] for call in request.await_args_list]
+    assert paths[0] == "api/snapshot"
+    assert paths.count("api/system/metrics") == (0 if snapshot_error is None else 1)
 
 
 def test_clear_cascade_cleans_bridge_uuid_on_exit_node(tmp_path: Path) -> None:

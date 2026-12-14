@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import html
 import logging
 import time
@@ -42,6 +43,30 @@ from bot.texts import (
 )
 
 logger = logging.getLogger("gutpanel.bot")
+
+# Grant delivery outlives the button press: the handler answers Telegram at once and this set
+# keeps the follow-up task alive until the panel confirms the nodes.
+_pending_grant_tasks: set[asyncio.Task[None]] = set()
+
+
+def _track_grant_task(task: asyncio.Task[None]) -> None:
+    _pending_grant_tasks.add(task)
+
+    def _finished(done: asyncio.Task[None]) -> None:
+        _pending_grant_tasks.discard(done)
+        if done.cancelled():
+            return
+        exc = done.exception()
+        if exc is not None:
+            logger.error("Ошибка фоновой выдачи доступа (%s)", type(exc).__name__)
+
+    task.add_done_callback(_finished)
+
+
+async def settle_grant_tasks() -> None:
+    """Wait until grant deliveries started by the button have finished."""
+    while _pending_grant_tasks:
+        await asyncio.gather(*tuple(_pending_grant_tasks), return_exceptions=True)
 
 
 def create_router(settings: BotSettings, panel: PanelApiClient) -> Router:
@@ -208,6 +233,7 @@ def create_router(settings: BotSettings, panel: PanelApiClient) -> Router:
 
     _request_cooldowns: dict[tuple[int, str], float] = {}
     _REQUEST_COOLDOWN_SEC = 300.0
+    grants_in_progress: set[int] = set()
     _pending_request_users: dict[int, tuple[str | None, str | None, str | None]] = {}
 
     def _check_request_cooldown(user_id: int, action: str) -> int:
@@ -790,13 +816,34 @@ def create_router(settings: BotSettings, panel: PanelApiClient) -> Router:
             await call.answer("Выберите хотя бы один протокол", show_alert=True)
             return
 
-        if call.message:
-            await safe_edit(
-                call,
-                f"⏳ Выдаю доступ для <code>{user_tg_id}</code> ({days} дн.) и применяю на серверах...",
-                reply_markup=None,
-            )
+        if user_tg_id in grants_in_progress:
+            await answer_callback(call, "Доступ уже оформляется")
+            return
 
+        grants_in_progress.add(user_tg_id)
+        try:
+            await answer_callback(call, "Принято")
+            if call.message:
+                await safe_edit(call, "Принято", reply_markup=None)
+            task = asyncio.create_task(_deliver_granted_access(
+                call, bot, user_tg_id=user_tg_id, days=days, mask=mask,
+                selected_protocols=selected_protocols,
+            ))
+        except BaseException:
+            grants_in_progress.discard(user_tg_id)
+            raise
+        task.add_done_callback(lambda _: grants_in_progress.discard(user_tg_id))
+        _track_grant_task(task)
+
+    async def _deliver_granted_access(
+        call: CallbackQuery,
+        bot: Bot,
+        *,
+        user_tg_id: int,
+        days: int,
+        mask: int,
+        selected_protocols: list[str],
+    ) -> None:
         cached_user = _pending_request_users.get(user_tg_id)
         tg_username, tg_first, tg_last = cached_user if cached_user else (None, None, None)
         if not tg_username and not tg_first and not tg_last:
@@ -860,7 +907,6 @@ def create_router(settings: BotSettings, panel: PanelApiClient) -> Router:
                     f"Причина: <code>{html.escape(exc.detail)}</code>",
                     reply_markup=admin_grant_protocols_kb(user_tg_id, days, mask),
                 )
-            await answer_callback(call, "Ошибка выдачи доступа", show_alert=True)
             return
         except Exception as exc:
             # The panel creates the client first and applies it on the nodes afterwards, so it can
@@ -895,7 +941,6 @@ def create_router(settings: BotSettings, panel: PanelApiClient) -> Router:
                         "подписку сам: /start → «Моя подписка / QR».",
                         reply_markup=admin_grant_protocols_kb(user_tg_id, days, mask),
                     )
-                    await answer_callback(call, "Клиент уже есть в панели — проверьте", show_alert=True)
                 else:
                     what_next = (
                         "Не удалось проверить, создан ли клиент в панели — проверьте вручную."
@@ -908,7 +953,6 @@ def create_router(settings: BotSettings, panel: PanelApiClient) -> Router:
                         f"{lost_after}. {what_next}",
                         reply_markup=admin_grant_protocols_kb(user_tg_id, days, mask),
                     )
-                    await answer_callback(call, "Ошибка связи с панелью", show_alert=True)
             return
 
         created_client = created.get("client") or {}
@@ -935,7 +979,6 @@ def create_router(settings: BotSettings, panel: PanelApiClient) -> Router:
                     "Уведомление «Доступ открыт» пользователю <b>не отправлено</b>. "
                     "Подключите VPS и выполните синхронизацию в панели.",
                 )
-            await answer_callback(call, "Применение на VPS не подтверждено", show_alert=True)
             return
 
         sub_url = created.get("sub_url")
@@ -988,7 +1031,6 @@ def create_router(settings: BotSettings, panel: PanelApiClient) -> Router:
                 f"{sync_line}"
                 f"{notify_line}",
             )
-        await answer_callback(call, "Доступ выдан!" if notify_ok else "Выдано (ошибка отправки в ЛС)")
 
     @router.callback_query(F.data.startswith("adm:reject:"))
     async def cb_admin_reject(call: CallbackQuery, bot: Bot) -> None:

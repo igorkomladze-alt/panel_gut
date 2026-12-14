@@ -108,9 +108,15 @@ def load_protected_hosts(path: Path | None) -> ProtectedHosts:
         )
 
 
-def configure_protected_hosts(path: Path | None) -> None:
+def configure_protected_hosts(path: Path | None, *, required: bool = False) -> None:
     global _HOSTS
-    _HOSTS = load_protected_hosts(path)
+    profile = load_protected_hosts(path)
+    if required and (profile.error or not any((
+        profile.forbidden_ips, profile.forbidden_domains, profile.forbidden_aliases,
+        profile.shared_hosts, profile.shared_project_domains,
+    ))):
+        raise RuntimeError("Нужен корректный непустой профиль protected-hosts.json.")
+    _HOSTS = profile
 
 
 def current_protected_hosts() -> ProtectedHosts:

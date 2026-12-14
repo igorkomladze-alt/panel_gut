@@ -158,6 +158,38 @@ def invalidate_security_cache(server_id: str) -> None:
     _SECURITY_CACHE.pop(server_id, None)
 
 
+async def _read_agent_diagnostics(
+    local_port: int, proxy: AgentProxyClient
+) -> tuple[dict[str, Any], dict[str, AgentProxyError]]:
+    try:
+        return await proxy.request(local_port, "GET", "api/snapshot", timeout_override=15.0), {}
+    except AgentProxyError as exc:
+        if exc.status_code != 404:
+            return {}, {"snapshot": exc}
+
+    # Older agents expose the same diagnostics through separate endpoints.
+    paths = {
+        "metrics": "api/system/metrics",
+        "services": "api/services",
+        "doctor": "api/doctor",
+        "bbr": "api/tools/bbr",
+    }
+    results = await asyncio.gather(
+        *(proxy.request(local_port, "GET", path, timeout_override=12.0) for path in paths.values()),
+        return_exceptions=True,
+    )
+    diagnostics: dict[str, Any] = {}
+    errors: dict[str, AgentProxyError] = {}
+    for key, result in zip(paths, results, strict=True):
+        if isinstance(result, AgentProxyError):
+            errors[key] = result
+        elif isinstance(result, BaseException):
+            raise result
+        else:
+            diagnostics[key] = result
+    return diagnostics, errors
+
+
 async def _inspect_single_server(
     srv: ServerRead,
     tunnels: SSHTunnelManager,
@@ -183,71 +215,76 @@ async def _inspect_single_server(
     xhttp_path = ""
 
     if local_port is not None:
-        try:
+        diagnostics, errors = await _read_agent_diagnostics(local_port, proxy)
+        metrics_res = diagnostics.get("metrics")
+        if metrics_res is None and "metrics" not in errors:
             try:
-                snap = await proxy.request(
-                    local_port, "GET", "api/snapshot", timeout_override=15.0
+                metrics_res = await proxy.request(
+                    local_port, "GET", "api/system/metrics", timeout_override=5.0
                 )
-                metrics_res = snap["metrics"]
-                services_res = snap["services"]
-                doctor_res = snap["doctor"]
-                bbr_res = snap["bbr"]
-            except AgentProxyError as snap_exc:
-                if snap_exc.status_code != 404:
-                    raise
-                metrics_res, services_res, doctor_res, bbr_res = await asyncio.gather(
-                    proxy.request(local_port, "GET", "api/system/metrics", timeout_override=12.0),
-                    proxy.request(local_port, "GET", "api/services", timeout_override=12.0),
-                    proxy.request(local_port, "GET", "api/doctor", timeout_override=12.0),
-                    proxy.request(local_port, "GET", "api/tools/bbr", timeout_override=12.0),
-                )
+            except AgentProxyError as exc:
+                errors["metrics"] = exc
+
+        if metrics_res is not None:
             cpu_pct = float(metrics_res.get("cpu_percent", 0.0))
             ram_pct = float(metrics_res.get("memory", {}).get("percent", 0.0))
             disk_pct = float(metrics_res.get("disk", {}).get("percent", 0.0))
+        bbr_res = diagnostics.get("bbr")
+        if bbr_res is not None:
             bbr_enabled = bool(bbr_res.get("enabled", False))
             bbr_current = str(bbr_res.get("current", ""))
 
-            for item in services_res:
-                services.append(
-                    FleetServiceBadge(
-                        name=item["name"],
-                        title=item["title"],
-                        enabled=bool(item["enabled"]),
-                        running=bool(item["running"]),
-                        state=str(item["state"]),
+        for item in diagnostics.get("services", []):
+            services.append(
+                FleetServiceBadge(
+                    name=item["name"],
+                    title=item["title"],
+                    enabled=bool(item["enabled"]),
+                    running=bool(item["running"]),
+                    state=str(item["state"]),
+                )
+            )
+            det = item.get("details") or {}
+            if item["name"] == "xray":
+                self_steal_active = bool(det.get("self_steal_active", False))
+                utls_fp = str(det.get("utls_fingerprint", ""))
+                xhttp_path = str(det.get("path", ""))
+            elif item["name"] == "gateway" and not self_steal_active:
+                self_steal_active = bool(det.get("self_steal_active", False))
+
+        doctor_checks = list(diagnostics.get("doctor", {}).get("checks") or [])
+        for chk in doctor_checks:
+            st = chk.get("status")
+            if st in {"warn", "fail"}:
+                issues.append(
+                    FleetIssue(
+                        id=f"doctor_{chk.get('id', 'check')}",
+                        severity="fail" if st == "fail" else "warn",
+                        title=str(chk.get("title", "Проверка")),
+                        description=str(chk.get("summary", "")),
+                        fix_action=str(chk.get("fix_action", "")),
+                        fix_label=str(chk.get("fix_label", "")),
                     )
                 )
-                det = item.get("details") or {}
-                if item["name"] == "xray":
-                    self_steal_active = bool(det.get("self_steal_active", False))
-                    utls_fp = str(det.get("utls_fingerprint", ""))
-                    xhttp_path = str(det.get("path", ""))
-                elif item["name"] == "gateway" and not self_steal_active:
-                    self_steal_active = bool(det.get("self_steal_active", False))
 
-            doctor_checks = list(doctor_res.get("checks") or [])
-            for chk in doctor_checks:
-                st = chk.get("status")
-                if st in {"warn", "fail"}:
-                    issues.append(
-                        FleetIssue(
-                            id=f"doctor_{chk.get('id', 'check')}",
-                            severity="fail" if st == "fail" else "warn",
-                            title=str(chk.get("title", "Проверка")),
-                            description=str(chk.get("summary", "")),
-                            fix_action=str(chk.get("fix_action", "")),
-                            fix_label=str(chk.get("fix_label", "")),
-                        )
-                    )
-        except AgentProxyError as exc:
+        if "metrics" in errors:
             issues.append(
                 FleetIssue(
                     id="agent_unreachable",
                     severity="fail",
                     title="Агент на сервере не отвечает",
-                    description=exc.detail,
+                    description=errors["metrics"].detail,
                     fix_action="connect_tunnel",
                     fix_label="Переподключить туннель",
+                )
+            )
+        elif errors:
+            issues.append(
+                FleetIssue(
+                    id="agent_diagnostics_incomplete",
+                    severity="warn",
+                    title="Полная диагностика недоступна",
+                    description=f"Агент ответил на запрос метрик. {next(iter(errors.values())).detail}",
                 )
             )
     else:

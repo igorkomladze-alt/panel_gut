@@ -51,3 +51,6 @@ id_rsa*
 *.swo
 .video_agent/
 .playwright-mcp/
+
+# Local code index
+graphify-out/

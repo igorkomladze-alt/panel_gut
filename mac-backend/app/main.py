@@ -285,7 +285,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise RuntimeError("Файл пароля панели недоступен или имеет неверный формат.")
 
     hosts_path = cfg.protected_hosts_path or (cfg.db_path.parent / "protected-hosts.json")
-    configure_protected_hosts(hosts_path)
+    configure_protected_hosts(hosts_path, required=cfg.require_protected_hosts)
     db = Database(cfg.db_path)
     repo = ServerRepository(db)
     clients_repo = ClientRepository(db)

@@ -14,7 +14,7 @@ from aiogram.exceptions import TelegramNetworkError
 from aiogram.methods import TelegramMethod
 
 from bot.config import BotSettings, get_bot_settings
-from bot.handlers import create_router
+from bot.handlers import create_router, settle_grant_tasks
 from bot.panel_client import PanelApiClient
 
 logging.basicConfig(
@@ -120,11 +120,12 @@ async def main() -> None:
         len(settings.parsed_admin_ids()),
     )
     try:
-        await dp.start_polling(bot)
+        await dp.start_polling(bot, close_bot_session=False)
     finally:
         notifier_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await notifier_task
+        await settle_grant_tasks()
         await panel.close()
         await bot.session.close()
 

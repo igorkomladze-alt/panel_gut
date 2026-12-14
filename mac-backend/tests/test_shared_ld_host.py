@@ -194,3 +194,19 @@ def test_fi_bootstrap_updates_only_the_agent_container(tmp_path: Path, monkeypat
     assert "общий шлюз" in steps["deploy_stack"]["detail"]
     assert steps["tls"]["status"] == "fail"
     assert report.json()["ok"] is False
+
+
+@pytest.mark.parametrize("contents", [None, "{", "{}"])
+def test_required_protection_fails_before_opening_database(tmp_path: Path, contents: str | None) -> None:
+    path = tmp_path / "protected-hosts.json"
+    if contents is not None:
+        path.write_text(contents, encoding="utf-8")
+    db = tmp_path / "panel.db"
+    with pytest.raises(RuntimeError, match="protected-hosts"):
+        create_app(Settings(db_path=db, require_protected_hosts=True))
+    assert not db.exists()
+
+
+def test_required_protection_accepts_valid_profile(tmp_path: Path) -> None:
+    create_app(Settings(db_path=tmp_path / "panel.db", protected_hosts_path=_hosts_file(tmp_path),
+                        require_protected_hosts=True))

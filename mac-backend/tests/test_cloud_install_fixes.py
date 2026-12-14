@@ -244,8 +244,8 @@ def update_installation(tmp_path: Path) -> tuple[Path, dict[str, str]]:
     home = tmp_path / "installed"
     for directory in (home / "app", home / "state", tmp_path / "target"):
         directory.mkdir(parents=True)
-    (home / "app" / "VERSION").write_text("0.4.1\n", encoding="utf-8")
-    (tmp_path / "target" / "VERSION").write_text("0.4.2\n", encoding="utf-8")
+    (home / "app" / "VERSION").write_text("0.4.2\n", encoding="utf-8")
+    (tmp_path / "target" / "VERSION").write_text("0.4.3\n", encoding="utf-8")
     with sqlite3.connect(home / "state" / "vpspanel.db") as db:
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("CREATE TABLE records (id INTEGER)")
@@ -274,7 +274,7 @@ def test_interrupted_rename_restores_previous_version_before_retry(
     retried = _bash(_UPDATE_HARNESS, env)
     assert retried.returncode == 0, retried.stderr
     assert [line for line in retried.stdout.splitlines() if line.startswith("started:")] == [
-        "started:0.4.1", "started:0.4.2"
+        "started:0.4.2", "started:0.4.3"
     ]
     assert not (home / "state" / "update.lock").exists()
     assert not (home / "app.previous").exists()
@@ -287,13 +287,13 @@ def test_failed_new_health_restores_database_and_schema(
 ) -> None:
     home, env = update_installation
     failed = _bash(_UPDATE_HARNESS, {
-        **env, "GUTPANEL_TEST_FAIL_HEALTH": "0.4.2", "GUTPANEL_TEST_WRITE_STATE": "1",
+        **env, "GUTPANEL_TEST_FAIL_HEALTH": "0.4.3", "GUTPANEL_TEST_WRITE_STATE": "1",
     })
     assert failed.returncode == 1
     assert "Предыдущая версия и база восстановлены" in failed.stderr
+    assert "started:0.4.3\n" in failed.stdout
     assert "started:0.4.2\n" in failed.stdout
-    assert "started:0.4.1\n" in failed.stdout
-    assert (home / "app" / "VERSION").read_text(encoding="utf-8").strip() == "0.4.1"
+    assert (home / "app" / "VERSION").read_text(encoding="utf-8").strip() == "0.4.2"
     assert (home / "state" / "schema.json").read_text(encoding="utf-8").strip() == '{"schema":0}'
     assert not (home / "state" / "update.lock").exists()
     with sqlite3.connect(home / "state" / "vpspanel.db") as db:
@@ -355,7 +355,7 @@ gutpanel_stop_panel() { :; }
 gutpanel_print_access() { :; }
 gutpanel_start_panel() {
   gutpanel_prepare_panel_password || return 1
-  if [[ "$(gutpanel_version_of "${APP_DIR}")" == 0.4.2 && "$GUTPANEL_TEST_UI" != ok ]]; then
+  if [[ "$(gutpanel_version_of "${APP_DIR}")" == 0.4.3 && "$GUTPANEL_TEST_UI" != ok ]]; then
     python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("INSERT INTO records VALUES (2)"); c.commit()' "$DB_PATH"
   fi
 }

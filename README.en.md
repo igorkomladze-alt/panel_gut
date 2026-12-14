@@ -14,7 +14,7 @@ macOS, in Terminal:
 (
   script="$(mktemp "${TMPDIR:-/tmp}/gutpanel.XXXXXX")" || exit
   trap 'rm -f -- "$script"' EXIT
-  curl -fsSL "https://github.com/igorkomladze-alt/panel_gut/raw/refs/tags/v0.4.2/scripts/install-macos.sh" -o "$script" && bash < "$script"
+  curl -fsSL "https://github.com/igorkomladze-alt/panel_gut/raw/refs/tags/v0.4.3/scripts/install-macos.sh" -o "$script" && bash < "$script"
 )
 ```
 
@@ -24,7 +24,7 @@ Linux, in an SSH session:
 (
   script="$(mktemp "${TMPDIR:-/tmp}/gutpanel.XXXXXX")" || exit
   trap 'rm -f -- "$script"' EXIT
-  curl -fsSL "https://github.com/igorkomladze-alt/panel_gut/raw/refs/tags/v0.4.2/scripts/install-vps.sh" -o "$script" && bash < "$script"
+  curl -fsSL "https://github.com/igorkomladze-alt/panel_gut/raw/refs/tags/v0.4.3/scripts/install-vps.sh" -o "$script" && bash < "$script"
 )
 ```
 
@@ -56,7 +56,7 @@ Update on macOS. Settings and added servers are kept.
 (
   script="$(mktemp "${TMPDIR:-/tmp}/gutpanel.XXXXXX")" || exit
   trap 'rm -f -- "$script"' EXIT
-  curl -fsSL "https://github.com/igorkomladze-alt/panel_gut/raw/refs/tags/v0.4.2/scripts/update-macos.sh" -o "$script" && bash < "$script"
+  curl -fsSL "https://github.com/igorkomladze-alt/panel_gut/raw/refs/tags/v0.4.3/scripts/update-macos.sh" -o "$script" && bash < "$script"
 )
 ```
 
@@ -66,7 +66,7 @@ Update on Linux. Settings and added servers are kept.
 (
   script="$(mktemp "${TMPDIR:-/tmp}/gutpanel.XXXXXX")" || exit
   trap 'rm -f -- "$script"' EXIT
-  curl -fsSL "https://github.com/igorkomladze-alt/panel_gut/raw/refs/tags/v0.4.2/scripts/update-vps.sh" -o "$script" && bash < "$script"
+  curl -fsSL "https://github.com/igorkomladze-alt/panel_gut/raw/refs/tags/v0.4.3/scripts/update-vps.sh" -o "$script" && bash < "$script"
 )
 ```
 
@@ -76,7 +76,7 @@ Remove from macOS. The default, including Enter, keeps the data.
 (
   script="$(mktemp "${TMPDIR:-/tmp}/gutpanel.XXXXXX")" || exit
   trap 'rm -f -- "$script"' EXIT
-  curl -fsSL "https://github.com/igorkomladze-alt/panel_gut/raw/refs/tags/v0.4.2/scripts/uninstall-macos.sh" -o "$script" && bash < "$script"
+  curl -fsSL "https://github.com/igorkomladze-alt/panel_gut/raw/refs/tags/v0.4.3/scripts/uninstall-macos.sh" -o "$script" && bash < "$script"
 )
 ```
 
@@ -86,7 +86,7 @@ Remove from Linux. The default, including Enter, keeps the data.
 (
   script="$(mktemp "${TMPDIR:-/tmp}/gutpanel.XXXXXX")" || exit
   trap 'rm -f -- "$script"' EXIT
-  curl -fsSL "https://github.com/igorkomladze-alt/panel_gut/raw/refs/tags/v0.4.2/scripts/uninstall-vps.sh" -o "$script" && bash < "$script"
+  curl -fsSL "https://github.com/igorkomladze-alt/panel_gut/raw/refs/tags/v0.4.3/scripts/uninstall-vps.sh" -o "$script" && bash < "$script"
 )
 ```
 

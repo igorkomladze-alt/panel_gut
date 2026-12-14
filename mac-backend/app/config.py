@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     db_path: Path = BASE_DIR / "data" / "vpspanel.db"
     panel_password_file: Path | None = None
     protected_hosts_path: Path | None = None
+    require_protected_hosts: bool = False
     ssh_config_path: Path = Path.home() / ".ssh" / "config"
     default_agent_port: int = 7777
     local_agent_data_dir: Path | None = None

@@ -4,7 +4,7 @@ set -euo pipefail
 
 # A piped command fetches only the requested release tag. On disk, use the local checkout.
 if [[ ! -f "${BASH_SOURCE[0]:-}" ]]; then
-  release="${GUTPANEL_RELEASE:-v0.4.2}"
+  release="${GUTPANEL_RELEASE:-v0.4.3}"
   repo="${GUTPANEL_REPO_URL:-https://github.com/igorkomladze-alt/panel_gut.git}"
   command -v git >/dev/null 2>&1 || { printf 'Ошибка: нужен git, чтобы забрать панель.\n' >&2; exit 1; }
   ref="refs/tags/${release}"
