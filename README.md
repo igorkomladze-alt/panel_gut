@@ -14,7 +14,7 @@ macOS, в Терминале:
 (
   script="$(mktemp "${TMPDIR:-/tmp}/gutpanel.XXXXXX")" || exit
   trap 'rm -f -- "$script"' EXIT
-  curl -fsSL "https://github.com/igorkomladze-alt/panel_gut/raw/refs/tags/v0.4.3/scripts/install-macos.sh" -o "$script" && bash < "$script"
+  curl -fsSL "https://github.com/igorkomladze-alt/panel_gut/raw/refs/tags/v0.4.4-a/scripts/install-macos.sh" -o "$script" && bash < "$script"
 )
 ```
 
@@ -24,7 +24,7 @@ Linux, в SSH-сессии:
 (
   script="$(mktemp "${TMPDIR:-/tmp}/gutpanel.XXXXXX")" || exit
   trap 'rm -f -- "$script"' EXIT
-  curl -fsSL "https://github.com/igorkomladze-alt/panel_gut/raw/refs/tags/v0.4.3/scripts/install-vps.sh" -o "$script" && bash < "$script"
+  curl -fsSL "https://github.com/igorkomladze-alt/panel_gut/raw/refs/tags/v0.4.4-a/scripts/install-vps.sh" -o "$script" && bash < "$script"
 )
 ```
 
@@ -56,7 +56,7 @@ Ubuntu 22.04 или 24.04 и KVM.
 (
   script="$(mktemp "${TMPDIR:-/tmp}/gutpanel.XXXXXX")" || exit
   trap 'rm -f -- "$script"' EXIT
-  curl -fsSL "https://github.com/igorkomladze-alt/panel_gut/raw/refs/tags/v0.4.3/scripts/update-macos.sh" -o "$script" && bash < "$script"
+  curl -fsSL "https://github.com/igorkomladze-alt/panel_gut/raw/refs/tags/v0.4.4-a/scripts/update-macos.sh" -o "$script" && bash < "$script"
 )
 ```
 
@@ -66,7 +66,7 @@ Ubuntu 22.04 или 24.04 и KVM.
 (
   script="$(mktemp "${TMPDIR:-/tmp}/gutpanel.XXXXXX")" || exit
   trap 'rm -f -- "$script"' EXIT
-  curl -fsSL "https://github.com/igorkomladze-alt/panel_gut/raw/refs/tags/v0.4.3/scripts/update-vps.sh" -o "$script" && bash < "$script"
+  curl -fsSL "https://github.com/igorkomladze-alt/panel_gut/raw/refs/tags/v0.4.4-a/scripts/update-vps.sh" -o "$script" && bash < "$script"
 )
 ```
 
@@ -76,7 +76,7 @@ Ubuntu 22.04 или 24.04 и KVM.
 (
   script="$(mktemp "${TMPDIR:-/tmp}/gutpanel.XXXXXX")" || exit
   trap 'rm -f -- "$script"' EXIT
-  curl -fsSL "https://github.com/igorkomladze-alt/panel_gut/raw/refs/tags/v0.4.3/scripts/uninstall-macos.sh" -o "$script" && bash < "$script"
+  curl -fsSL "https://github.com/igorkomladze-alt/panel_gut/raw/refs/tags/v0.4.4-a/scripts/uninstall-macos.sh" -o "$script" && bash < "$script"
 )
 ```
 
@@ -86,7 +86,7 @@ Ubuntu 22.04 или 24.04 и KVM.
 (
   script="$(mktemp "${TMPDIR:-/tmp}/gutpanel.XXXXXX")" || exit
   trap 'rm -f -- "$script"' EXIT
-  curl -fsSL "https://github.com/igorkomladze-alt/panel_gut/raw/refs/tags/v0.4.3/scripts/uninstall-vps.sh" -o "$script" && bash < "$script"
+  curl -fsSL "https://github.com/igorkomladze-alt/panel_gut/raw/refs/tags/v0.4.4-a/scripts/uninstall-vps.sh" -o "$script" && bash < "$script"
 )
 ```
 
