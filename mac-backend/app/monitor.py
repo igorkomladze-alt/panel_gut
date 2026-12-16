@@ -101,16 +101,63 @@ def sync_not_applied_error(outcome: dict[str, Any]) -> str:
     return "Конфигурация сохранена, но применение на узле не подтверждено"
 
 
+def client_cascade_protocols(client: Any, cascade_id: str) -> list[str]:
+    """Return allowed protocols for a published cascade on a given client.
+
+    Explicit override lives in ``client.server_protocols[f"cascade:{cascade_id}"]``.
+    When not explicitly overridden yet, defaults to ``["vless_xhttp"]`` for any client
+    that has ``vless_xhttp`` enabled globally or on at least one direct server.
+    """
+    key = f"cascade:{cascade_id}"
+    srv_map = getattr(client, "server_protocols", None) or {}
+    if key in srv_map:
+        return [p for p in srv_map[key] if p in {"vless_xhttp", "vless_vision"}]
+    enabled_global = set(getattr(client, "enabled_protocols", None) or [])
+    if "vless_xhttp" in enabled_global:
+        return ["vless_xhttp"]
+    for plist in srv_map.values():
+        if "vless_xhttp" in (plist or []):
+            return ["vless_xhttp"]
+    return []
+
+
 def build_agent_clients_payload(
     clients_repo: ClientRepository,
     server_id: str | None = None,
 ) -> list[dict[str, Any]]:
+    active_cascade_ids: list[str] = []
+    if server_id is not None:
+        try:
+            with clients_repo.db.connection() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT id FROM cascades
+                    WHERE entry_server_id = ?
+                      AND status = 'active'
+                      AND enabled = 1
+                      AND publish_in_subscription = 1
+                    """,
+                    (server_id,),
+                ).fetchall()
+                active_cascade_ids = [str(r[0]) for r in rows if r[0]]
+        except Exception:
+            active_cascade_ids = []
+
     result: list[dict[str, Any]] = []
     for c in clients_repo.list_clients():
         if server_id is not None:
             srv_up, srv_down = clients_repo.get_server_usage(c.id, server_id)
             if c.server_protocols:
                 effective_protocols = list(c.server_protocols.get(server_id, []))
+                if (
+                    active_cascade_ids
+                    and "vless_xhttp" not in effective_protocols
+                    and any(
+                        "vless_xhttp" in client_cascade_protocols(c, cid)
+                        for cid in active_cascade_ids
+                    )
+                ):
+                    effective_protocols.append("vless_xhttp")
             else:
                 effective_protocols = list(c.enabled_protocols)
         else:

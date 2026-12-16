@@ -47,9 +47,20 @@ class XrayDriver(ServiceDriver):
             "enable_https_proxy": xr.enable_https_proxy,
             "https_proxy_port": xr.https_proxy_port,
             "adguard_dns_enabled": state.stack.adguard.enabled,
-            "cascade_active": state.stack.cascade.enabled,
+            "cascade_active": state.stack.cascade.enabled or any(c.enabled for c in state.stack.cascades),
             "cascade_id": state.stack.cascade.cascade_id,
             "cascade_name": state.stack.cascade.cascade_name,
+            "active_cascades": [
+                {
+                    "cascade_id": c.cascade_id,
+                    "cascade_name": c.cascade_name,
+                    "inbound_tag": c.inbound_tag,
+                    "inbound_path": c.inbound_path,
+                    "inbound_port": c.inbound_port,
+                }
+                for c in state.stack.cascades
+                if c.enabled and c.inbound_tag and c.inbound_path and c.inbound_port > 0
+            ],
         }
 
     def render_configs(self, state: AgentState) -> dict[str, str]:
@@ -347,16 +358,92 @@ class XrayDriver(ServiceDriver):
                     }
                 )
 
+        active_isolated_cascades = [
+            c
+            for c in state.stack.cascades
+            if c.enabled and c.inbound_tag and c.inbound_path and c.inbound_port > 0
+        ]
+        for c_item in active_isolated_cascades:
+            c_xhttp_settings: dict[str, Any] = {
+                "path": c_item.inbound_path,
+                "mode": xr.xhttp_mode,
+                "xPaddingBytes": xr.xhttp_padding_bytes,
+            }
+            if self_steal_active:
+                c_stream: dict[str, Any] = {
+                    "network": "xhttp",
+                    "security": "none",
+                    "xhttpSettings": c_xhttp_settings,
+                }
+            else:
+                c_stream = {
+                    "network": "xhttp",
+                    "security": "reality",
+                    "realitySettings": {
+                        "show": False,
+                        "dest": f"{xr.xhttp_sni}:443",
+                        "xver": 0,
+                        "serverNames": [xr.xhttp_sni],
+                        "privateKey": xr.reality_private_key,
+                        "shortIds": [xr.reality_short_id],
+                        "maxTimeDiff": xr.reality_max_time_diff,
+                    },
+                    "xhttpSettings": c_xhttp_settings,
+                }
+            inbounds.append(
+                {
+                    "tag": c_item.inbound_tag,
+                    "listen": "127.0.0.1",
+                    "port": c_item.inbound_port,
+                    "protocol": "vless",
+                    "settings": {
+                        "clients": xhttp_clients,
+                        "decryption": "none",
+                    },
+                    "streamSettings": c_stream,
+                    "sniffing": {
+                        "enabled": True,
+                        "destOverride": ["http", "tls", "quic"],
+                    },
+                }
+            )
+
         cascade = state.stack.cascade
-        if cascade.enabled and cascade.outbounds:
-            existing_tags = {o.get("tag") for o in outbounds}
-            for ob in cascade.outbounds:
+        merged_balancers: list[dict[str, Any]] = []
+        observatory_selectors: list[str] = []
+        observatory_probe_url = "https://www.gstatic.com/generate_204"
+        observatory_interval = "15s"
+        existing_tags = {o.get("tag") for o in outbounds}
+        existing_balancer_tags: set[str] = set()
+
+        def _append_cascade_block(c_cfg: Any) -> None:
+            nonlocal observatory_probe_url, observatory_interval
+            if not (c_cfg.enabled and c_cfg.outbounds):
+                return
+            for ob in c_cfg.outbounds:
                 tag = ob.get("tag")
                 if tag and tag not in existing_tags:
                     outbounds.append(ob)
                     existing_tags.add(tag)
-            for rule in cascade.routing_rules:
+            for rule in c_cfg.routing_rules:
                 routing_rules.append(rule)
+            for bal in c_cfg.balancers:
+                btag = bal.get("tag")
+                if btag and btag not in existing_balancer_tags:
+                    merged_balancers.append(bal)
+                    existing_balancer_tags.add(btag)
+            if isinstance(c_cfg.observatory, dict):
+                for sel in c_cfg.observatory.get("subjectSelector") or []:
+                    if sel and sel not in observatory_selectors:
+                        observatory_selectors.append(sel)
+                if c_cfg.observatory.get("probeURL"):
+                    observatory_probe_url = str(c_cfg.observatory["probeURL"])
+                if c_cfg.observatory.get("probeInterval"):
+                    observatory_interval = str(c_cfg.observatory["probeInterval"])
+
+        for c_item in active_isolated_cascades:
+            _append_cascade_block(c_item)
+        _append_cascade_block(cascade)
 
         config: dict[str, Any] = {
             "log": {"loglevel": "warning"},
@@ -389,21 +476,25 @@ class XrayDriver(ServiceDriver):
                 ],
             }
 
-        if cascade.enabled and cascade.observatory:
-            config["observatory"] = cascade.observatory
+        if observatory_selectors:
+            config["observatory"] = {
+                "subjectSelector": observatory_selectors,
+                "probeURL": observatory_probe_url,
+                "probeInterval": observatory_interval,
+            }
 
         if xr.enable_stats_api:
             config["api"] = {
                 "tag": "xray-api",
                 "services": ["StatsService"],
             }
-        if routing_rules or (cascade.enabled and cascade.balancers):
+        if routing_rules or merged_balancers:
             routing_block: dict[str, Any] = {
                 "domainStrategy": "IPIfNonMatch",
                 "rules": routing_rules,
             }
-            if cascade.enabled and cascade.balancers:
-                routing_block["balancers"] = cascade.balancers
+            if merged_balancers:
+                routing_block["balancers"] = merged_balancers
             config["routing"] = routing_block
 
         rendered = json.dumps(config, indent=2, ensure_ascii=False) + "\n"

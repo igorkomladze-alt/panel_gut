@@ -1320,6 +1320,54 @@ def create_agent_app(settings: AgentSettings | None = None) -> FastAPI:
     @app.post("/api/cascade/apply")
     def apply_cascade(payload: CascadeApplyConfig) -> dict[str, Any]:
         with store.transaction() as state:
+            if payload.inbound_path and payload.inbound_tag:
+                existing_idx = next(
+                    (i for i, c in enumerate(state.stack.cascades) if c.cascade_id == payload.cascade_id),
+                    None,
+                )
+                used_ports = {
+                    c.inbound_port
+                    for c in state.stack.cascades
+                    if c.cascade_id != payload.cascade_id and c.inbound_port > 0
+                }
+                port = payload.inbound_port
+                if existing_idx is not None and port <= 0:
+                    prev_port = state.stack.cascades[existing_idx].inbound_port
+                    if prev_port > 0 and prev_port not in used_ports:
+                        port = prev_port
+                if port <= 0 or port in used_ports:
+                    port = next(p for p in range(10500, 10600) if p not in used_ports)
+                entry = payload.model_copy(update={"enabled": True, "inbound_port": port})
+                if existing_idx is not None:
+                    state.stack.cascades[existing_idx] = entry
+                else:
+                    state.stack.cascades.append(entry)
+                drivers["xray"].render_configs(state)
+                drivers["gateway"].render_configs(state)
+                nginx_reloaded, nginx_err = _reload_nginx()
+                if not nginx_reloaded and docker.is_available() and drivers["gateway"].status(state).state != "missing":
+                    raise HTTPException(status_code=500, detail=f"Ошибка reload NGINX для каскада: {nginx_err}")
+                restarted = False
+                if docker.is_available() and drivers["xray"].status(state).state != "missing":
+                    ok, msg = docker.action(drivers["xray"].container_name, "restart")
+                    if not ok:
+                        raise HTTPException(status_code=500, detail=f"Ошибка перезапуска Xray: {msg}")
+                    restarted = True
+                return {
+                    "ok": True,
+                    "cascade_id": entry.cascade_id,
+                    "cascade_name": entry.cascade_name,
+                    "inbound_tag": entry.inbound_tag,
+                    "inbound_path": entry.inbound_path,
+                    "inbound_port": entry.inbound_port,
+                    "active_cascades_count": sum(1 for c in state.stack.cascades if c.enabled),
+                    "outbounds_count": len(entry.outbounds),
+                    "rules_count": len(entry.routing_rules),
+                    "restarted": restarted,
+                    "nginx_reloaded": nginx_reloaded,
+                    "message": f"Изолированный каскад «{entry.cascade_name}» применён ({entry.inbound_path})",
+                }
+
             state.stack.cascade = payload.model_copy(update={"enabled": True})
             drivers["xray"].render_configs(state)
             restarted = False
@@ -1339,10 +1387,20 @@ def create_agent_app(settings: AgentSettings | None = None) -> FastAPI:
             }
 
     @app.post("/api/cascade/clear")
-    def clear_cascade() -> dict[str, Any]:
+    def clear_cascade(cascade_id: str | None = None) -> dict[str, Any]:
         with store.transaction() as state:
-            state.stack.cascade = CascadeApplyConfig(enabled=False)
+            if cascade_id:
+                state.stack.cascades = [
+                    c for c in state.stack.cascades if c.cascade_id != cascade_id
+                ]
+                if state.stack.cascade.cascade_id == cascade_id:
+                    state.stack.cascade = CascadeApplyConfig(enabled=False)
+            else:
+                state.stack.cascade = CascadeApplyConfig(enabled=False)
+                state.stack.cascades = []
             drivers["xray"].render_configs(state)
+            drivers["gateway"].render_configs(state)
+            nginx_reloaded, _ = _reload_nginx()
             restarted = False
             if docker.is_available() and drivers["xray"].status(state).state != "missing":
                 ok, msg = docker.action(drivers["xray"].container_name, "restart")
@@ -1352,7 +1410,13 @@ def create_agent_app(settings: AgentSettings | None = None) -> FastAPI:
             return {
                 "ok": True,
                 "restarted": restarted,
-                "message": "Каскад отключён, Xray работает в обычном прямом режиме",
+                "nginx_reloaded": nginx_reloaded,
+                "active_cascades_count": sum(1 for c in state.stack.cascades if c.enabled),
+                "message": (
+                    f"Каскад {cascade_id} отключён"
+                    if cascade_id
+                    else "Каскад отключён, Xray работает в обычном прямом режиме"
+                ),
             }
 
     @app.post("/api/tools/scan-sni", response_model=list[SniProbeResult])

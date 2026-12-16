@@ -6,13 +6,14 @@ import platform
 import uuid
 from collections.abc import Awaitable, Callable
 from collections import deque
+from contextlib import suppress
 from datetime import datetime, timezone
 from typing import Any, Literal
 
 import httpx
 from pydantic import BaseModel, Field
 
-from app.db import ServerRead, ServerRepository, SettingsRepository, TunnelStatus
+from app.db import CascadeRepository, ServerRead, ServerRepository, SettingsRepository, TunnelStatus
 from app.fleet import FleetHealthReport, FleetServerHealth, collect_fleet_health
 from app.proxy import AgentProxyClient
 from app.ssh import SSHTunnelManager, fetch_agent_token_via_ssh
@@ -135,10 +136,23 @@ async def send_telegram_alert(
         return False, f"Ошибка сети Telegram API: {exc}"
 
 
+async def _probe_tcp_443(host: str, port: int = 443, timeout: float = 4.0) -> bool:
+    try:
+        _, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=timeout)
+        writer.close()
+        with suppress(Exception):
+            await writer.wait_closed()
+        return True
+    except Exception:
+        return False
+
+
 class WatchdogService:
     """Always-on Mac background controller: auto-connects tunnels, heals drops, and sends alerts."""
 
     SETTINGS_KEY = "watchdog_settings"
+    FAILOVER_FAIL_THRESHOLD = 3
+    FAILOVER_RECOVER_THRESHOLD = 2
 
     def __init__(
         self,
@@ -148,6 +162,9 @@ class WatchdogService:
         proxy: AgentProxyClient,
         connect_server_fn: Callable[[ServerRead], Awaitable[TunnelStatus]] | None = None,
         disconnect_server_fn: Callable[[str], Awaitable[TunnelStatus]] | None = None,
+        cascades_repo: CascadeRepository | None = None,
+        on_cascade_failover_change: Callable[[], Awaitable[Any]] | None = None,
+        probe_tcp_fn: Callable[[str, int, float], Awaitable[bool]] | None = None,
     ) -> None:
         self.servers_repo = servers_repo
         self.settings_repo = settings_repo
@@ -155,7 +172,12 @@ class WatchdogService:
         self.proxy = proxy
         self._connect_server_fn = connect_server_fn
         self._disconnect_server_fn = disconnect_server_fn
+        self.cascades_repo = cascades_repo
+        self._on_cascade_failover_change = on_cascade_failover_change
+        self._probe_tcp_fn = probe_tcp_fn or _probe_tcp_443
         self._last_overall: dict[str, str] = {}
+        self._entry_probe_fails: dict[str, int] = {}
+        self._entry_probe_ok: dict[str, int] = {}
         self._events: deque[AlertEvent] = deque(maxlen=40)
         self._last_check_at: str | None = None
         self._reconnect_count: int = 0
@@ -415,12 +437,107 @@ class WatchdogService:
             force_security=False,
         )
         alerts = await self.evaluate_health_report(report, cfg)
+        failover_res = await self.check_cascade_entry_failover(cfg)
         return {
             "checked_at": report.checked_at,
             "summary": report.summary.model_dump(),
             "reconnected": reconnected,
             "alerts_triggered": len(alerts),
+            "cascade_failover": failover_res,
         }
+
+    async def check_cascade_entry_failover(
+        self,
+        cfg: WatchdogSettings | None = None,
+    ) -> dict[str, Any]:
+        """Probe entry servers of active published cascades with auto-failover enabled.
+
+        Uses 3-consecutive-fail / 2-consecutive-ok hysteresis to avoid flapping.
+        """
+        if self.cascades_repo is None:
+            return {"checked_entries": 0, "changed": 0}
+        settings = cfg or self.load_settings()
+        candidates = [
+            c
+            for c in self.cascades_repo.list_cascades()
+            if c.enabled and c.status == "active" and c.publish_in_subscription and c.entry_failover_enabled
+        ]
+        if not candidates:
+            return {"checked_entries": 0, "changed": 0}
+
+        by_entry: dict[str, list[Any]] = {}
+        for c in candidates:
+            by_entry.setdefault(c.entry_server_id, []).append(c)
+
+        changed = 0
+        checked = 0
+        for entry_id, cascades in by_entry.items():
+            srv = self.servers_repo.get_server(entry_id)
+            if not srv:
+                continue
+            host = (srv.domain or srv.host or "").strip()
+            if not host:
+                continue
+            checked += 1
+            reachable = await self._probe_tcp_fn(host, 443, 4.0)
+            if not reachable:
+                fails = self._entry_probe_fails.get(entry_id, 0) + 1
+                self._entry_probe_fails[entry_id] = fails
+                self._entry_probe_ok[entry_id] = 0
+                if fails >= self.FAILOVER_FAIL_THRESHOLD:
+                    for c in cascades:
+                        if not c.entry_failover_active:
+                            self.cascades_repo.set_entry_failover_active(c.id, True)
+                            changed += 1
+                            detail = (
+                                f"Входной сервер {srv.name} ({host}:443) недоступен {fails} проверки подряд — "
+                                f"профиль каскада «{c.name}» переключён на прямой резерв ({c.exit_server_name})."
+                            )
+                            self._record_event(
+                                srv.id,
+                                srv.name,
+                                "fail",
+                                f"Авто-резерв каскада «{c.name}»",
+                                detail,
+                            )
+                            await self._dispatch_alert(
+                                settings,
+                                f"🔴 GutPanel: авто-резерв каскада «{c.name}»",
+                                detail,
+                            )
+            else:
+                passes = self._entry_probe_ok.get(entry_id, 0) + 1
+                self._entry_probe_ok[entry_id] = passes
+                self._entry_probe_fails[entry_id] = 0
+                if passes >= self.FAILOVER_RECOVER_THRESHOLD:
+                    for c in cascades:
+                        if c.entry_failover_active:
+                            self.cascades_repo.set_entry_failover_active(c.id, False)
+                            changed += 1
+                            detail = (
+                                f"Входной сервер {srv.name} ({host}:443) снова доступен — "
+                                f"профиль каскада «{c.name}» возвращён в штатный режим."
+                            )
+                            self._record_event(
+                                srv.id,
+                                srv.name,
+                                "recovered",
+                                f"Каскад «{c.name}» восстановлен",
+                                detail,
+                            )
+                            await self._dispatch_alert(
+                                settings,
+                                f"🟢 GutPanel: каскад «{c.name}» восстановлен",
+                                detail,
+                            )
+
+        if changed > 0 and self._on_cascade_failover_change is not None:
+            try:
+                await self._on_cascade_failover_change()
+            except Exception:
+                logger.exception("Failed to republish subscriptions after cascade failover change")
+
+        return {"checked_entries": checked, "changed": changed}
 
     async def send_test_alert(
         self,

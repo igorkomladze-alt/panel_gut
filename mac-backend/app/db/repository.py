@@ -1141,6 +1141,10 @@ class CascadeRepository:
             custom_cascade_domains=json.loads(row["custom_cascade_domains_json"] or "[]"),
             custom_direct_domains=json.loads(row["custom_direct_domains_json"] or "[]"),
             service_routes=json.loads(row["service_routes_json"] or "{}"),
+            publish_in_subscription=bool(row["publish_in_subscription"]) if "publish_in_subscription" in row.keys() else False,
+            subscription_label=str(row["subscription_label"] or "") if "subscription_label" in row.keys() else "",
+            entry_failover_enabled=bool(row["entry_failover_enabled"]) if "entry_failover_enabled" in row.keys() else True,
+            entry_failover_active=bool(row["entry_failover_active"]) if "entry_failover_active" in row.keys() else False,
             enabled=bool(row["enabled"]),
             status=row["status"],
             created_at=row["created_at"],
@@ -1184,9 +1188,11 @@ class CascadeRepository:
                     transport, mtu, failover_enabled, failover_timeout_sec,
                     routing_mode, routing_categories_json,
                     custom_cascade_domains_json, custom_direct_domains_json,
-                    service_routes_json, enabled, status, created_at, updated_at
+                    service_routes_json, publish_in_subscription, subscription_label,
+                    entry_failover_enabled, entry_failover_active,
+                    enabled, status, created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ready', ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'ready', ?, ?)
                 """,
                 (
                     cid,
@@ -1203,6 +1209,9 @@ class CascadeRepository:
                     json.dumps(clean_casc, ensure_ascii=False),
                     json.dumps(clean_direct, ensure_ascii=False),
                     json.dumps(clean_routes, ensure_ascii=False),
+                    int(payload.publish_in_subscription),
+                    payload.subscription_label.strip(),
+                    int(payload.entry_failover_enabled),
                     int(payload.enabled),
                     now,
                     now,
@@ -1258,7 +1267,8 @@ class CascadeRepository:
                     transport = ?, mtu = ?, failover_enabled = ?, failover_timeout_sec = ?,
                     routing_mode = ?, routing_categories_json = ?,
                     custom_cascade_domains_json = ?, custom_direct_domains_json = ?,
-                    service_routes_json = ?, enabled = ?, updated_at = ?
+                    service_routes_json = ?, publish_in_subscription = ?, subscription_label = ?,
+                    entry_failover_enabled = ?, enabled = ?, updated_at = ?
                 WHERE id = ?
                 """,
                 (
@@ -1275,6 +1285,21 @@ class CascadeRepository:
                     json.dumps(c_doms, ensure_ascii=False),
                     json.dumps(d_doms, ensure_ascii=False),
                     json.dumps(s_routes, ensure_ascii=False),
+                    int(
+                        payload.publish_in_subscription
+                        if payload.publish_in_subscription is not None
+                        else existing.publish_in_subscription
+                    ),
+                    (
+                        payload.subscription_label.strip()
+                        if payload.subscription_label is not None
+                        else existing.subscription_label
+                    ),
+                    int(
+                        payload.entry_failover_enabled
+                        if payload.entry_failover_enabled is not None
+                        else existing.entry_failover_enabled
+                    ),
                     int(payload.enabled if payload.enabled is not None else existing.enabled),
                     _utc_iso(),
                     cascade_id,
@@ -1288,14 +1313,26 @@ class CascadeRepository:
             return None
         now = _utc_iso()
         with self.db.connection() as conn:
-            if status == "active":
+            if status == "active" and not existing.publish_in_subscription:
                 conn.execute(
-                    "UPDATE cascades SET status = 'ready', updated_at = ? WHERE entry_server_id = ? AND id != ? AND status = 'active'",
+                    "UPDATE cascades SET status = 'ready', updated_at = ? WHERE entry_server_id = ? AND id != ? AND status = 'active' AND publish_in_subscription = 0",
                     (now, existing.entry_server_id, cascade_id),
                 )
             conn.execute(
-                "UPDATE cascades SET status = ?, updated_at = ? WHERE id = ?",
-                (status, now, cascade_id),
+                "UPDATE cascades SET status = ?, entry_failover_active = CASE WHEN ? != 'active' THEN 0 ELSE entry_failover_active END, updated_at = ? WHERE id = ?",
+                (status, status, now, cascade_id),
+            )
+        return self.get_cascade(cascade_id)
+
+    def set_entry_failover_active(self, cascade_id: str, active: bool) -> CascadeRead | None:
+        existing = self.get_cascade(cascade_id)
+        if not existing:
+            return None
+        now = _utc_iso()
+        with self.db.connection() as conn:
+            conn.execute(
+                "UPDATE cascades SET entry_failover_active = ?, updated_at = ? WHERE id = ?",
+                (int(active), now, cascade_id),
             )
         return self.get_cascade(cascade_id)
 

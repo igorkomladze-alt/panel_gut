@@ -164,10 +164,26 @@ export function QrModal({ bundle, clientId, serverId, onClose }: QrModalProps) {
                 ? "Ссылка и QR для Happ, Hiddify или AmneziaWG"
                 : "Файлы Keenetic + XKeen и Mihomo"}
             </p>
-            {bundle.included_servers && bundle.included_servers.length > 1 && (
-              <div className="mt-1 inline-flex items-center gap-1 rounded-full bg-indigo-500/15 px-2 py-0.5 text-[11px] font-medium text-indigo-700 dark:text-indigo-300">
-                Мультисерверная подписка ({bundle.included_servers.length}):{" "}
-                {bundle.included_servers.join(" + ")}
+            {bundle.included_servers && bundle.included_servers.length > 0 && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                {bundle.included_servers.map((srvLabel, idx) => {
+                  const isFailover = /резерв|failover/i.test(srvLabel);
+                  const isCascade = !isFailover && /каскад|мост|cascade/i.test(srvLabel);
+                  return (
+                    <span
+                      key={`${srvLabel}-${idx}`}
+                      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                        isFailover
+                          ? "border border-amber-500/35 bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                          : isCascade
+                            ? "border border-sky-500/35 bg-sky-500/15 text-sky-700 dark:text-sky-300"
+                            : "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300"
+                      }`}
+                    >
+                      {srvLabel}
+                    </span>
+                  );
+                })}
               </div>
             )}
           </div>

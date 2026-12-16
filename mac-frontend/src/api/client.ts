@@ -173,11 +173,13 @@ export const api = {
   updateSubscriptionSettings: (
     unified_domain: string,
     decoy?: UnifiedDecoyPayload,
-    tls?: { tls_email?: string; issue_certificate?: boolean }
+    tls?: { tls_email?: string; issue_certificate?: boolean },
+    multi_server_ids?: string[] | null
   ) =>
     apiFetch<{
       unified_domain: string;
       tls_email: string;
+      multi_server_ids?: string[] | null;
       republished_servers: number;
       republished_subscriptions: number;
       decoy: UnifiedDecoyResult;
@@ -189,6 +191,7 @@ export const api = {
         unified_domain,
         ...(decoy ? { decoy } : {}),
         ...(tls ?? {}),
+        ...(multi_server_ids !== undefined ? { multi_server_ids } : {}),
       }),
     }),
 
@@ -373,6 +376,17 @@ export const api = {
       cleaned_exit_servers: string[];
       warnings: string[];
     }>(`/api/cascades/${id}/clear`, { method: "POST" }),
+  toggleCascadeFailover: (id: string, active: boolean) =>
+    apiFetch<{
+      ok: boolean;
+      cascade: CascadeItem;
+      republished_servers: number;
+      total_servers: number;
+      message: string;
+    }>(`/api/cascades/${id}/failover`, {
+      method: "POST",
+      body: JSON.stringify({ active }),
+    }),
 
   // Multi-server sync
   syncAllServers: () =>

@@ -13,6 +13,7 @@ import {
   Rocket,
   Server,
   Shield,
+  ShieldAlert,
   Smartphone,
   Trash2,
   X,
@@ -106,6 +107,9 @@ export function CascadePage({ servers, onOpenAddServer }: CascadePageProps) {
   const [customCascadeRaw, setCustomCascadeRaw] = useState("");
   const [customDirectRaw, setCustomDirectRaw] = useState("");
   const [serviceRoutes, setServiceRoutes] = useState<Record<string, string>>({});
+  const [publishInSubscription, setPublishInSubscription] = useState(true);
+  const [subscriptionLabel, setSubscriptionLabel] = useState("");
+  const [entryFailoverEnabled, setEntryFailoverEnabled] = useState(true);
   const [deployBusyId, setDeployBusyId] = useState<string | null>(null);
 
   // Preview modal state
@@ -218,6 +222,9 @@ export function CascadePage({ servers, onOpenAddServer }: CascadePageProps) {
     setCustomCascadeRaw("");
     setCustomDirectRaw("");
     setServiceRoutes({});
+    setPublishInSubscription(true);
+    setSubscriptionLabel("");
+    setEntryFailoverEnabled(true);
   };
 
   const startEdit = (item: CascadeItem) => {
@@ -235,6 +242,9 @@ export function CascadePage({ servers, onOpenAddServer }: CascadePageProps) {
     setCustomCascadeRaw(item.custom_cascade_domains.join("\n"));
     setCustomDirectRaw(item.custom_direct_domains.join("\n"));
     setServiceRoutes(item.service_routes ?? {});
+    setPublishInSubscription(Boolean(item.publish_in_subscription));
+    setSubscriptionLabel(item.subscription_label ?? "");
+    setEntryFailoverEnabled(item.entry_failover_enabled ?? true);
     setNotice(null);
     setError(null);
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -276,6 +286,9 @@ export function CascadePage({ servers, onOpenAddServer }: CascadePageProps) {
           ([, srvId]) => srvId && srvId !== entryServerId
         )
       ),
+      publish_in_subscription: publishInSubscription,
+      subscription_label: subscriptionLabel.trim(),
+      entry_failover_enabled: entryFailoverEnabled,
       enabled: true,
     };
 
@@ -367,6 +380,25 @@ export function CascadePage({ servers, onOpenAddServer }: CascadePageProps) {
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Не удалось отключить каскад на VPS");
+    } finally {
+      setDeployBusyId(null);
+    }
+  };
+
+  const handleToggleEntryFailover = async (item: CascadeItem, active: boolean) => {
+    setDeployBusyId(item.id);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api.toggleCascadeFailover(item.id, active);
+      setNotice(res.message);
+      await loadData();
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Не удалось переключить режим резерва каскада"
+      );
     } finally {
       setDeployBusyId(null);
     }
@@ -671,6 +703,68 @@ export function CascadePage({ servers, onOpenAddServer }: CascadePageProps) {
           </div>
         </div>
 
+        {/* Subscription publication & Entry failover */}
+        <div className="space-y-3 rounded-xl border border-sky-500/25 bg-sky-500/5 p-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <label className="flex cursor-pointer items-start gap-2.5">
+              <input
+                type="checkbox"
+                checked={publishInSubscription}
+                onChange={(e) => setPublishInSubscription(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-zinc-300 text-sky-600 focus:ring-sky-500 dark:border-zinc-700 dark:bg-zinc-900"
+              />
+              <span>
+                <span className="block text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                  Публиковать в подписках отдельным профилем (мульти-каскад)
+                </span>
+                <span className="mt-0.5 block text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+                  Создаёт изолированный вход <code className="font-mono">/xh-...</code> на Сервере 1 без изменения прямых подключений. Можно держать несколько каскадов на одном входном VPS (например, RU → Finland и RU → NL).
+                </span>
+              </span>
+            </label>
+          </div>
+
+          {publishInSubscription && (
+            <div className="grid grid-cols-1 gap-3 pt-1 md:grid-cols-2">
+              <div>
+                <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                  Название профиля в подписке (Happ / страница подписки)
+                </label>
+                <input
+                  type="text"
+                  value={subscriptionLabel}
+                  onChange={(e) => setSubscriptionLabel(e.target.value)}
+                  placeholder={
+                    exitServer
+                      ? `${exitServer.name} · Каскад`
+                      : "Например: 🇫🇮 Finland · Каскад"
+                  }
+                  className="mt-1.5 w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs text-zinc-900 focus:border-sky-500 focus:outline-none dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100"
+                />
+              </div>
+
+              <div className="flex items-center">
+                <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-zinc-200 bg-white px-3 py-2 dark:border-zinc-800 dark:bg-zinc-950">
+                  <input
+                    type="checkbox"
+                    checked={entryFailoverEnabled}
+                    onChange={(e) => setEntryFailoverEnabled(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-zinc-300 text-amber-600 focus:ring-amber-500 dark:border-zinc-700 dark:bg-zinc-900"
+                  />
+                  <span>
+                    <span className="block text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                      Авто-резерв при недоступности Сервера 1 (RU)
+                    </span>
+                    <span className="block text-[11px] text-zinc-500 dark:text-zinc-400">
+                      Если TCP 443 на Сервере 1 не отвечает 3 проверки подряд — профиль подписки переключится напрямую на Сервер 2, а после восстановления вернётся обратно.
+                    </span>
+                  </span>
+                </label>
+              </div>
+            </div>
+          )}
+        </div>
+
         {/* Routing mode on Server 1 */}
         <div className="space-y-3 border-t border-zinc-200 pt-4 dark:border-zinc-800">
           <div className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
@@ -879,6 +973,24 @@ export function CascadePage({ servers, onOpenAddServer }: CascadePageProps) {
                         {item.transport === "vless_reality" ? "VLESS REALITY" : "AmneziaWG"} · MTU{" "}
                         {item.mtu}
                       </span>
+                      {item.publish_in_subscription && (
+                        <span className="rounded-full border border-sky-500/35 bg-sky-500/10 px-2 py-0.5 text-[11px] font-medium text-sky-700 dark:text-sky-300">
+                          В подписке: {item.subscription_label || `${item.exit_server_name} · Каскад`}
+                        </span>
+                      )}
+                      {item.entry_failover_active ? (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                          <ShieldAlert className="h-3 w-3" />
+                          Аварийный резерв (прямой)
+                        </span>
+                      ) : (
+                        item.publish_in_subscription &&
+                        item.entry_failover_enabled && (
+                          <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
+                            Авто-резерв входа: вкл
+                          </span>
+                        )
+                      )}
                     </div>
 
                     {/* Chain flow strip */}
@@ -928,7 +1040,9 @@ export function CascadePage({ servers, onOpenAddServer }: CascadePageProps) {
                         onClick={() =>
                           setConfirmAction({
                             title: `Отключить каскад «${item.name}» на VPS?`,
-                            description: `Xray на входном сервере «${item.entry_server_name}» будет переведён в прямой режим и перезапущен. Активные клиентские соединения кратковременно прервутся.`,
+                            description: item.publish_in_subscription
+                              ? `Изолированный вход каскада на «${item.entry_server_name}» будет снят, а профиль удалится из подписок. Прямые подключения и соседние каскады не затронутся.`
+                              : `Xray на входном сервере «${item.entry_server_name}» будет переведён в прямой режим и перезапущен. Активные клиентские соединения кратковременно прервутся.`,
                             confirmLabel: "Отключить каскад",
                             danger: true,
                             run: () => handleClearLive(item),
@@ -960,6 +1074,28 @@ export function CascadePage({ servers, onOpenAddServer }: CascadePageProps) {
                       >
                         <Rocket className="h-3.5 w-3.5" />
                         {deployBusyId === item.id ? "Применяю..." : "Применить на VPS"}
+                      </button>
+                    )}
+                    {item.status === "active" && item.publish_in_subscription && (
+                      <button
+                        type="button"
+                        disabled={deployBusyId !== null}
+                        onClick={() =>
+                          void handleToggleEntryFailover(item, !item.entry_failover_active)
+                        }
+                        title={
+                          item.entry_failover_active
+                            ? "Вернуть профиль подписки в штатный каскад через Сервер 1"
+                            : "Переключить профиль подписки напрямую на Сервер 2 (минуя Сервер 1)"
+                        }
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition disabled:opacity-50 ${
+                          item.entry_failover_active
+                            ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+                            : "border-amber-500/40 bg-amber-500/10 text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
+                        }`}
+                      >
+                        <ShieldAlert className="h-3.5 w-3.5" />
+                        {item.entry_failover_active ? "Вернуть каскад" : "На резерв"}
                       </button>
                     )}
                     <button

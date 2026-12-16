@@ -232,6 +232,9 @@ class CascadeApplyConfig(BaseModel):
     enabled: bool = False
     cascade_id: str = ""
     cascade_name: str = ""
+    inbound_tag: str = ""
+    inbound_path: str = ""
+    inbound_port: int = 0
     outbounds: list[dict[str, Any]] = Field(default_factory=list)
     routing_rules: list[dict[str, Any]] = Field(default_factory=list)
     observatory: dict[str, Any] | None = None
@@ -246,6 +249,7 @@ class StackConfig(BaseModel):
     warp: WarpConfig = Field(default_factory=WarpConfig)
     adguard: AdGuardConfig = Field(default_factory=AdGuardConfig)
     cascade: CascadeApplyConfig = Field(default_factory=CascadeApplyConfig)
+    cascades: list[CascadeApplyConfig] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _avoid_udp_port_collision(self) -> StackConfig:

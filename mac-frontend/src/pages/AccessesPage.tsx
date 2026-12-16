@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   CalendarPlus,
+  Check,
   Gauge,
+  GitBranch,
   Globe,
   Infinity as InfinityIcon,
   Layers,
@@ -36,6 +38,7 @@ import {
   type BadgeTone,
 } from "../components/ui";
 import type {
+  CascadeItem,
   ClientProtocol,
   ClientRecord,
   ServerItem,
@@ -92,13 +95,42 @@ function toggleProtocolInList(
   return list.includes(proto) ? list.filter((p) => p !== proto) : [...list, proto];
 }
 
+function cascadeMatrixKey(cascadeId: string): string {
+  return `cascade:${cascadeId}`;
+}
+
+function getClientCascadeProtocols(
+  client: ClientRecord,
+  cascadeId: string
+): ClientProtocol[] {
+  const key = cascadeMatrixKey(cascadeId);
+  const srvMap = client.server_protocols ?? {};
+  if (Object.prototype.hasOwnProperty.call(srvMap, key)) {
+    return (srvMap[key] ?? []).filter(
+      (p): p is ClientProtocol => p === "vless_xhttp" || p === "vless_vision"
+    );
+  }
+  const globalSet = new Set(client.enabled_protocols ?? []);
+  if (globalSet.has("vless_xhttp")) return ["vless_xhttp"];
+  for (const plist of Object.values(srvMap)) {
+    if ((plist ?? []).includes("vless_xhttp")) return ["vless_xhttp"];
+  }
+  return [];
+}
+
 function buildDefaultServerMatrix(
   servers: ServerItem[],
-  baseProtocols: ClientProtocol[]
+  baseProtocols: ClientProtocol[],
+  cascadesList: CascadeItem[] = []
 ): Record<string, ClientProtocol[]> {
   const out: Record<string, ClientProtocol[]> = {};
   for (const srv of servers) {
     out[srv.id] = [...baseProtocols];
+  }
+  for (const c of cascadesList) {
+    out[cascadeMatrixKey(c.id)] = baseProtocols.includes("vless_xhttp")
+      ? ["vless_xhttp"]
+      : [];
   }
   return out;
 }
@@ -160,8 +192,13 @@ export function AccessesPage({ server }: AccessesPageProps) {
   >({});
   const [savingProtos, setSavingProtos] = useState(false);
 
-  // Unified subscription domain
+  // Unified subscription domain & multi-subscription servers / cascades
   const [unifiedSubDomain, setUnifiedSubDomain] = useState("");
+  const [multiServerIds, setMultiServerIds] = useState<string[] | null>(null);
+  const [cascades, setCascades] = useState<CascadeItem[]>([]);
+  const [savingMultiSelection, setSavingMultiSelection] = useState(false);
+  const [multiSelectionNotice, setMultiSelectionNotice] = useState<string | null>(null);
+  const multiNoticeTimerRef = useRef<number | null>(null);
   const [domainPanelOpen, setDomainPanelOpen] = useState(false);
   const [savingSubDomain, setSavingSubDomain] = useState(false);
   // Decoy site for the unified domain: none | repeat from a server | add new (like on a server)
@@ -180,7 +217,8 @@ export function AccessesPage({ server }: AccessesPageProps) {
     client: ClientRecord;
     top: number;
     left: number;
-    openUp: boolean;
+    anchorTop: number;
+    anchorBottom: number;
   } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ClientRecord | null>(null);
   const menuPortalRef = useRef<HTMLDivElement | null>(null);
@@ -206,18 +244,46 @@ export function AccessesPage({ server }: AccessesPageProps) {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") setOpenMenu(null);
     };
-    const onScrollOrResize = () => setOpenMenu(null);
+    const onScroll = (e: Event) => {
+      if (menuPortalRef.current && menuPortalRef.current.contains(e.target as Node)) {
+        return;
+      }
+      setOpenMenu(null);
+    };
+    const onResize = () => setOpenMenu(null);
     document.addEventListener("mousedown", onMouseDown);
     document.addEventListener("keydown", onKeyDown);
-    window.addEventListener("scroll", onScrollOrResize, true);
-    window.addEventListener("resize", onScrollOrResize);
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", onResize);
     return () => {
       document.removeEventListener("mousedown", onMouseDown);
       document.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("scroll", onScrollOrResize, true);
-      window.removeEventListener("resize", onScrollOrResize);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", onResize);
     };
   }, [openMenu]);
+
+  useLayoutEffect(() => {
+    if (!openMenu || !menuPortalRef.current) return;
+    const pad = 12;
+    const actualH = menuPortalRef.current.offsetHeight;
+    const maxAvail = Math.max(160, window.innerHeight - pad * 2);
+    const effectiveH = Math.min(actualH, maxAvail);
+    const spaceBelow = window.innerHeight - openMenu.anchorBottom - pad;
+    const spaceAbove = openMenu.anchorTop - pad;
+    let nextTop: number;
+    if (spaceBelow >= effectiveH) {
+      nextTop = openMenu.anchorBottom + 6;
+    } else if (spaceAbove >= effectiveH) {
+      nextTop = openMenu.anchorTop - 6 - effectiveH;
+    } else {
+      nextTop = Math.max(pad, window.innerHeight - pad - effectiveH);
+    }
+    nextTop = Math.max(pad, Math.min(nextTop, window.innerHeight - pad - effectiveH));
+    if (Math.abs(nextTop - openMenu.top) > 1) {
+      setOpenMenu((prev) => (prev ? { ...prev, top: nextTop } : null));
+    }
+  }, [openMenu?.client.id]);
 
   const handleToggleRowMenu = (
     client: ClientRecord,
@@ -228,16 +294,29 @@ export function AccessesPage({ server }: AccessesPageProps) {
       return;
     }
     const rect = buttonEl.getBoundingClientRect();
-    const menuWidth = 232;
-    const approxMenuHeight = 330;
-    const spaceBelow = window.innerHeight - rect.bottom;
-    const openUp = spaceBelow < approxMenuHeight && rect.top > spaceBelow;
+    const menuWidth = 248;
+    const approxMenuHeight = 460;
+    const pad = 12;
+    const spaceBelow = window.innerHeight - rect.bottom - pad;
+    const spaceAbove = rect.top - pad;
     const left = Math.max(
-      12,
-      Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 12)
+      pad,
+      Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - pad)
     );
-    const top = openUp ? rect.top - 6 : rect.bottom + 6;
-    setOpenMenu({ client, top, left, openUp });
+    const maxAvail = Math.max(160, window.innerHeight - pad * 2);
+    const effH = Math.min(approxMenuHeight, maxAvail);
+    const preferredTop =
+      spaceBelow >= effH || spaceBelow >= spaceAbove
+        ? rect.bottom + 6
+        : rect.top - 6 - effH;
+    const top = Math.max(pad, Math.min(preferredTop, window.innerHeight - pad - effH));
+    setOpenMenu({
+      client,
+      top,
+      left,
+      anchorTop: rect.top,
+      anchorBottom: rect.bottom,
+    });
   };
 
   const [initialLoading, setInitialLoading] = useState(true);
@@ -283,9 +362,18 @@ export function AccessesPage({ server }: AccessesPageProps) {
         // ignore if server list fails transiently
       });
     void api
+      .listCascades()
+      .then((list) => setCascades(list))
+      .catch(() => {
+        // ignore transient errors
+      });
+    void api
       .getSubscriptionSettings()
       .then((res) => {
         setUnifiedSubDomain(res.unified_domain || "");
+        setMultiServerIds(
+          Array.isArray(res.multi_server_ids) ? res.multi_server_ids : null
+        );
         setTlsEmail(res.tls_email || "");
         setCertificates(res.certificates || []);
         if ((res.certificates || []).some((item) => item.state === "issued")) {
@@ -306,6 +394,10 @@ export function AccessesPage({ server }: AccessesPageProps) {
   // Load the preset list from any connected server so it always matches the agent.
   useEffect(() => {
     if (!domainPanelOpen) return;
+    void api
+      .listCascades()
+      .then((list) => setCascades(list))
+      .catch(() => {});
     const connected = allServers.find((s) => s.tunnel?.state === "connected");
     if (!connected) return;
     let cancelled = false;
@@ -410,11 +502,23 @@ export function AccessesPage({ server }: AccessesPageProps) {
         template: decoyTemplate,
         custom_html: decoyTemplate === "custom" ? decoyCustomHtml : "",
       };
-      const res = await api.updateSubscriptionSettings(unifiedSubDomain, decoyPayload, {
-        tls_email: tlsEmail.trim(),
-        issue_certificate: hasDomain && issueCertificate,
-      });
+      const effectiveMultiIds =
+        multiServerIds !== null
+          ? multiServerIds
+          : allServers.map((s) => s.id);
+      const res = await api.updateSubscriptionSettings(
+        unifiedSubDomain,
+        decoyPayload,
+        {
+          tls_email: tlsEmail.trim(),
+          issue_certificate: hasDomain && issueCertificate,
+        },
+        allServers.length > 0 ? effectiveMultiIds : undefined
+      );
       setUnifiedSubDomain(res.unified_domain);
+      setMultiServerIds(
+        Array.isArray(res.multi_server_ids) ? res.multi_server_ids : null
+      );
       setTlsEmail(res.tls_email || "");
       setCertificates(res.certificates || []);
       if ((res.certificates || []).some((item) => item.state === "issued")) {
@@ -486,6 +590,92 @@ export function AccessesPage({ server }: AccessesPageProps) {
     }
   };
 
+  const showMultiNotice = (msg: string) => {
+    setMultiSelectionNotice(msg);
+    if (multiNoticeTimerRef.current !== null) {
+      window.clearTimeout(multiNoticeTimerRef.current);
+    }
+    multiNoticeTimerRef.current = window.setTimeout(() => {
+      setMultiSelectionNotice(null);
+      multiNoticeTimerRef.current = null;
+    }, 5500);
+  };
+
+  const handleToggleMultiServer = async (srvItem: ServerItem) => {
+    const prevIds = multiServerIds;
+    const base = multiServerIds ?? allServers.map((s) => s.id);
+    const wasChecked = base.includes(srvItem.id);
+    const nextIds = wasChecked
+      ? base.filter((id) => id !== srvItem.id)
+      : [...base, srvItem.id];
+    setMultiServerIds(nextIds);
+    setSavingMultiSelection(true);
+    try {
+      const res = await api.updateSubscriptionSettings(
+        unifiedSubDomain,
+        undefined,
+        { tls_email: tlsEmail, issue_certificate: false },
+        nextIds
+      );
+      setMultiServerIds(
+        Array.isArray(res.multi_server_ids) ? res.multi_server_ids : nextIds
+      );
+      const msg = wasChecked
+        ? `«${srvItem.name}» исключён из мультиподписки · обновлено VPS: ${res.republished_servers}`
+        : `«${srvItem.name}» включён в мультиподписку · обновлено VPS: ${res.republished_servers}`;
+      showMultiNotice(msg);
+      toast.ok(msg);
+    } catch (err) {
+      setMultiServerIds(prevIds);
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "Не удалось обновить состав мультиподписки";
+      toast.err(msg);
+    } finally {
+      setSavingMultiSelection(false);
+    }
+  };
+
+  const handleToggleCascadeInMulti = async (item: CascadeItem) => {
+    const nextPub = !item.publish_in_subscription;
+    const label =
+      item.subscription_label.trim() || `${item.exit_server_name} · Каскад`;
+    setCascades((prev) =>
+      prev.map((c) =>
+        c.id === item.id ? { ...c, publish_in_subscription: nextPub } : c
+      )
+    );
+    setSavingMultiSelection(true);
+    try {
+      const updated = await api.updateCascade(item.id, {
+        publish_in_subscription: nextPub,
+      });
+      setCascades((prev) =>
+        prev.map((c) => (c.id === item.id ? updated : c))
+      );
+      const msg =
+        updated.status !== "active"
+          ? `Сохранено для «${label}» (примените цепочку в разделе «Каскад», чтобы она появилась в подписке)`
+          : nextPub
+            ? `Каскад «${label}» включён в мультиподписку и опубликован`
+            : `Каскад «${label}» исключён из мультиподписки и обновлён на VPS`;
+      showMultiNotice(msg);
+      toast.ok(msg);
+    } catch (err) {
+      setCascades((prev) =>
+        prev.map((c) => (c.id === item.id ? item : c))
+      );
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "Не удалось переключить каскад в мультиподписке";
+      toast.err(msg);
+    } finally {
+      setSavingMultiSelection(false);
+    }
+  };
+
   const handleCreate = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!name.trim()) {
@@ -494,12 +684,25 @@ export function AccessesPage({ server }: AccessesPageProps) {
     }
     const serverProtocolsPayload: Record<string, ClientProtocol[]> = {};
     let effectiveProtocols: ClientProtocol[] = [...createProtocols];
-    if (createMultiServer && allServers.length > 0) {
+    if (createMultiServer && (allServers.length > 0 || cascades.length > 0)) {
       const union = new Set<ClientProtocol>();
       for (const srv of allServers) {
         const row = createServerMatrix[srv.id] ?? [...createProtocols];
         serverProtocolsPayload[srv.id] = row;
         for (const p of row) union.add(p);
+      }
+      for (const c of cascades) {
+        const cKey = cascadeMatrixKey(c.id);
+        const defaultCascadeProtos: ClientProtocol[] = createProtocols.includes(
+          "vless_xhttp"
+        )
+          ? ["vless_xhttp"]
+          : [];
+        const cRow = (createServerMatrix[cKey] ?? defaultCascadeProtos).filter(
+          (p): p is ClientProtocol => p === "vless_xhttp" || p === "vless_vision"
+        );
+        serverProtocolsPayload[cKey] = cRow;
+        for (const p of cRow) union.add(p);
       }
       effectiveProtocols = Array.from(union);
     }
@@ -527,7 +730,9 @@ export function AccessesPage({ server }: AccessesPageProps) {
       setPaymentNote("");
       setCreateProtocols([...DEFAULT_PROTOCOLS]);
       setCreateMultiServer(true);
-      setCreateServerMatrix(buildDefaultServerMatrix(allServers, DEFAULT_PROTOCOLS));
+      setCreateServerMatrix(
+        buildDefaultServerMatrix(allServers, DEFAULT_PROTOCOLS, cascades)
+      );
       setCreateDrawerOpen(false);
       applySyncFeedback(`Клиент «${created.name}» создан.`, created.sync);
       await loadClients();
@@ -547,12 +752,20 @@ export function AccessesPage({ server }: AccessesPageProps) {
         : [...DEFAULT_PROTOCOLS];
     const multi = client.multi_server_enabled ?? true;
     const existingMap = client.server_protocols ?? {};
-    const hasCustomMatrix = Object.keys(existingMap).length > 0;
+    const hasCustomServerMatrix = allServers.some((srv) =>
+      Object.prototype.hasOwnProperty.call(existingMap, srv.id)
+    );
     const nextMatrix: Record<string, ClientProtocol[]> = {};
     for (const srv of allServers) {
-      nextMatrix[srv.id] = hasCustomMatrix
+      nextMatrix[srv.id] = hasCustomServerMatrix
         ? [...(existingMap[srv.id] ?? [])]
         : [...base];
+    }
+    for (const c of cascades) {
+      nextMatrix[cascadeMatrixKey(c.id)] = getClientCascadeProtocols(
+        client,
+        c.id
+      );
     }
     setEditProtocols(base);
     setEditMultiServer(multi);
@@ -564,12 +777,20 @@ export function AccessesPage({ server }: AccessesPageProps) {
     if (!editingProtoClient) return;
     const serverProtocolsPayload: Record<string, ClientProtocol[]> = {};
     let effectiveProtocols: ClientProtocol[] = [...editProtocols];
-    if (editMultiServer && allServers.length > 0) {
+    if (editMultiServer && (allServers.length > 0 || cascades.length > 0)) {
       const union = new Set<ClientProtocol>();
       for (const srv of allServers) {
         const row = editServerMatrix[srv.id] ?? [];
         serverProtocolsPayload[srv.id] = row;
         for (const p of row) union.add(p);
+      }
+      for (const c of cascades) {
+        const cKey = cascadeMatrixKey(c.id);
+        const cRow = (editServerMatrix[cKey] ?? []).filter(
+          (p): p is ClientProtocol => p === "vless_xhttp" || p === "vless_vision"
+        );
+        serverProtocolsPayload[cKey] = cRow;
+        for (const p of cRow) union.add(p);
       }
       effectiveProtocols = Array.from(union);
     }
@@ -878,13 +1099,23 @@ export function AccessesPage({ server }: AccessesPageProps) {
               variant="ghost"
               size="md"
               onClick={() => setDomainPanelOpen((v) => !v)}
-              title="Настроить единый домен для ссылок подписок"
+              title="Настроить единый домен и серверы в мультиподписке"
             >
               <Globe className="h-4 w-4 text-[var(--text-muted)]" />
               {unifiedSubDomain ? (
                 <span className="font-mono text-xs">{unifiedSubDomain}</span>
               ) : (
-                "Единый домен"
+                "Мультиподписка"
+              )}
+              {allServers.length > 0 && multiServerIds !== null && (
+                <Badge tone={multiServerIds.length > 0 ? "accent" : "warn"}>
+                  {multiServerIds.length}/{allServers.length} VPS
+                </Badge>
+              )}
+              {cascades.filter((c) => c.enabled && c.status === "active" && c.publish_in_subscription).length > 0 && (
+                <Badge tone="accent">
+                  +{cascades.filter((c) => c.enabled && c.status === "active" && c.publish_in_subscription).length} каскад
+                </Badge>
               )}
               {certificates.some((item) => item.state === "issued") && (
                 <Badge tone="ok">сертификат выпущен</Badge>
@@ -972,6 +1203,129 @@ export function AccessesPage({ server }: AccessesPageProps) {
               </Button>
               </div>
             </div>
+            {(allServers.length > 0 || cascades.length > 0) && (
+              <div className="space-y-3 border-t border-[var(--border)] pt-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-sm font-medium text-[var(--text)]">
+                      Серверы и каскады в мультиподписке
+                    </div>
+                    <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+                      Переключение галочки применяется сразу и автоматически обновляет подписки клиентов на подключённых VPS.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {savingMultiSelection && (
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1 text-xs font-medium text-[var(--accent)]">
+                        <RefreshCw className="h-3 w-3 animate-spin" />
+                        Применяю и обновляю подписки...
+                      </span>
+                    )}
+                    {!savingMultiSelection && multiSelectionNotice && (
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2.5 py-1 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                        <Check className="h-3.5 w-3.5 shrink-0" />
+                        Применено: {multiSelectionNotice}
+                      </span>
+                    )}
+                    <span className="font-mono text-xs text-[var(--text-muted)]">
+                      {(multiServerIds ?? allServers.map((s) => s.id)).length}/{allServers.length} VPS
+                      {cascades.length > 0 &&
+                        ` · ${cascades.filter((c) => c.publish_in_subscription && c.status === "active").length}/${cascades.length} каскад.`}
+                    </span>
+                  </div>
+                </div>
+
+                {allServers.length > 0 && (
+                  <div className="flex flex-wrap gap-2">
+                    {allServers.map((srvItem) => {
+                      const activeList = multiServerIds ?? allServers.map((s) => s.id);
+                      const checked = activeList.includes(srvItem.id);
+                      return (
+                        <label
+                          key={srvItem.id}
+                          className={`flex cursor-pointer items-center gap-2 rounded-[var(--radius-md)] border px-3 py-2 text-xs transition ${
+                            savingMultiSelection ? "opacity-75" : ""
+                          } ${
+                            checked
+                              ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--text)]"
+                              : "border-[var(--border)] bg-[var(--bg)] text-[var(--text-muted)] hover:border-[var(--border-strong)]"
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={savingMultiSelection}
+                            onChange={() => void handleToggleMultiServer(srvItem)}
+                            className="accent-[var(--accent)]"
+                          />
+                          <span className="font-medium">{srvItem.name}</span>
+                          {srvItem.domain && (
+                            <span className="font-mono text-[11px] opacity-75">
+                              {srvItem.domain}
+                            </span>
+                          )}
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {cascades.length > 0 && (
+                  <div className="space-y-1.5 pt-1">
+                    <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-muted)]">
+                      <GitBranch className="h-3.5 w-3.5 text-sky-500" />
+                      <span>Каскадные профили в мультиподписке</span>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {cascades.map((cItem) => {
+                        const checked = Boolean(cItem.publish_in_subscription);
+                        const label =
+                          cItem.subscription_label.trim() ||
+                          `${cItem.exit_server_name} · Каскад`;
+                        const isLive = cItem.enabled && cItem.status === "active";
+                        return (
+                          <label
+                            key={cItem.id}
+                            className={`flex cursor-pointer items-center gap-2 rounded-[var(--radius-md)] border px-3 py-2 text-xs transition ${
+                              savingMultiSelection ? "opacity-75" : ""
+                            } ${
+                              checked
+                                ? "border-sky-500/45 bg-sky-500/10 text-[var(--text)]"
+                                : "border-[var(--border)] bg-[var(--bg)] text-[var(--text-muted)] hover:border-[var(--border-strong)]"
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              disabled={savingMultiSelection}
+                              onChange={() => void handleToggleCascadeInMulti(cItem)}
+                              className="accent-sky-500"
+                            />
+                            <span className="rounded bg-sky-500/18 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-sky-600 dark:text-sky-300">
+                              Каскад
+                            </span>
+                            {cItem.entry_failover_active && (
+                              <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-600 dark:text-amber-300">
+                                Резерв
+                              </span>
+                            )}
+                            {!isLive && (
+                              <span className="rounded bg-zinc-500/15 px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
+                                Не применён
+                              </span>
+                            )}
+                            <span className="font-medium">{label}</span>
+                            <span className="font-mono text-[11px] opacity-75">
+                              ({cItem.entry_server_name} → {cItem.exit_server_name})
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
             {unifiedSubDomain.trim() && (
               <fieldset className="space-y-3 border-t border-[var(--border)] pt-3">
                 <legend className="text-sm font-medium text-[var(--text)]">
@@ -1193,6 +1547,31 @@ export function AccessesPage({ server }: AccessesPageProps) {
                               );
                             }
                           )}
+                          {client.multi_server_enabled !== false &&
+                            cascades
+                              .filter(
+                                (c) =>
+                                  c.enabled &&
+                                  c.status === "active" &&
+                                  c.publish_in_subscription &&
+                                  getClientCascadeProtocols(client, c.id).includes(
+                                    "vless_xhttp"
+                                  )
+                              )
+                              .map((c) => {
+                                const cLabel =
+                                  c.subscription_label.trim() ||
+                                  `${c.exit_server_name} · Каскад`;
+                                return (
+                                  <span
+                                    key={c.id}
+                                    title={`Каскад: ${c.entry_server_name} → ${c.exit_server_name}`}
+                                    className="rounded border border-sky-500/40 bg-sky-500/12 px-1.5 py-0.5 font-mono text-[11px] font-medium text-sky-600 dark:text-sky-300"
+                                  >
+                                    ⚡ {cLabel}
+                                  </span>
+                                );
+                              })}
                         </div>
                       </td>
 
@@ -1288,10 +1667,10 @@ export function AccessesPage({ server }: AccessesPageProps) {
               position: "fixed",
               top: openMenu.top,
               left: openMenu.left,
-              width: 232,
-              transform: openMenu.openUp ? "translateY(-100%)" : undefined,
+              width: 248,
+              maxHeight: "calc(100vh - 24px)",
             }}
-            className="z-50 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--surface-elevated)] p-1.5 text-left shadow-[var(--shadow-popover)]"
+            className="z-50 overflow-y-auto rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--surface-elevated)] p-1.5 text-left shadow-[var(--shadow-popover)]"
           >
             <button
               type="button"
@@ -1695,6 +2074,81 @@ export function AccessesPage({ server }: AccessesPageProps) {
                         </tr>
                       );
                     })}
+                    {cascades.length > 0 && (
+                      <tr className="bg-[var(--surface-elevated)]/45">
+                        <td
+                          colSpan={PROTOCOL_OPTIONS.length + 1}
+                          className="px-1 py-1.5 text-[11px] font-medium text-sky-600 dark:text-sky-300"
+                        >
+                          Каскадные маршруты (вход через Сервер 1 · XHTTP)
+                        </td>
+                      </tr>
+                    )}
+                    {cascades.map((cItem) => {
+                      const cKey = cascadeMatrixKey(cItem.id);
+                      const defaultProtos: ClientProtocol[] =
+                        createProtocols.includes("vless_xhttp")
+                          ? ["vless_xhttp"]
+                          : [];
+                      const rowProtos =
+                        createServerMatrix[cKey] ?? defaultProtos;
+                      const rowEnabled = rowProtos.includes("vless_xhttp");
+                      const cLabel =
+                        cItem.subscription_label.trim() ||
+                        `${cItem.exit_server_name} · Каскад`;
+                      return (
+                        <tr key={cKey}>
+                          <td className="py-2 pr-3">
+                            <label className="inline-flex cursor-pointer items-center gap-2 font-medium text-[var(--text)]">
+                              <input
+                                type="checkbox"
+                                checked={rowEnabled}
+                                onChange={(e) =>
+                                  setCreateServerMatrix((prev) => ({
+                                    ...prev,
+                                    [cKey]: e.target.checked
+                                      ? ["vless_xhttp"]
+                                      : [],
+                                  }))
+                                }
+                                className="h-3.5 w-3.5 accent-sky-500"
+                              />
+                              <span className="rounded bg-sky-500/18 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-sky-600 dark:text-sky-300">
+                                Каскад
+                              </span>
+                              <span>{cLabel}</span>
+                              <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                                ({cItem.entry_server_name} → {cItem.exit_server_name})
+                              </span>
+                            </label>
+                          </td>
+                          {PROTOCOL_OPTIONS.map((p) => (
+                            <td key={p.id} className="px-2 py-2 text-center">
+                              {p.id === "vless_xhttp" ? (
+                                <input
+                                  type="checkbox"
+                                  checked={rowEnabled}
+                                  onChange={(e) =>
+                                    setCreateServerMatrix((prev) => ({
+                                      ...prev,
+                                      [cKey]: e.target.checked
+                                        ? ["vless_xhttp"]
+                                        : [],
+                                    }))
+                                  }
+                                  aria-label={`${cLabel}: ${p.label}`}
+                                  className="h-3.5 w-3.5 cursor-pointer accent-sky-500"
+                                />
+                              ) : (
+                                <span className="text-[11px] text-[var(--text-muted)] opacity-50">
+                                  —
+                                </span>
+                              )}
+                            </td>
+                          ))}
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -1826,6 +2280,81 @@ export function AccessesPage({ server }: AccessesPageProps) {
                               aria-label={`${srv.name}: ${p.label}`}
                               className="h-3.5 w-3.5 cursor-pointer accent-[var(--accent)]"
                             />
+                          </td>
+                        ))}
+                      </tr>
+                    );
+                  })}
+                  {cascades.length > 0 && (
+                    <tr className="bg-[var(--surface-elevated)]/45">
+                      <td
+                        colSpan={PROTOCOL_OPTIONS.length + 1}
+                        className="px-1 py-1.5 text-[11px] font-medium text-sky-600 dark:text-sky-300"
+                      >
+                        Каскадные маршруты (вход через Сервер 1 · XHTTP)
+                      </td>
+                    </tr>
+                  )}
+                  {cascades.map((cItem) => {
+                    const cKey = cascadeMatrixKey(cItem.id);
+                    const rowProtos = editServerMatrix[cKey] ?? [];
+                    const rowEnabled = rowProtos.includes("vless_xhttp");
+                    const cLabel =
+                      cItem.subscription_label.trim() ||
+                      `${cItem.exit_server_name} · Каскад`;
+                    return (
+                      <tr key={cKey}>
+                        <td className="py-2 pr-3">
+                          <label className="inline-flex cursor-pointer items-center gap-2 font-medium text-[var(--text)]">
+                            <input
+                              type="checkbox"
+                              checked={rowEnabled}
+                              onChange={(e) =>
+                                setEditServerMatrix((prev) => ({
+                                  ...prev,
+                                  [cKey]: e.target.checked
+                                    ? ["vless_xhttp"]
+                                    : [],
+                                }))
+                              }
+                              className="h-3.5 w-3.5 accent-sky-500"
+                            />
+                            <span className="rounded bg-sky-500/18 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-sky-600 dark:text-sky-300">
+                              Каскад
+                            </span>
+                            <span>{cLabel}</span>
+                            <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                              ({cItem.entry_server_name} → {cItem.exit_server_name})
+                            </span>
+                            {!cItem.publish_in_subscription && (
+                              <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-600 dark:text-amber-300">
+                                выкл в общей мультиподписке
+                              </span>
+                            )}
+                          </label>
+                        </td>
+                        {PROTOCOL_OPTIONS.map((p) => (
+                          <td key={p.id} className="px-2 py-2 text-center">
+                            {p.id === "vless_xhttp" ? (
+                              <input
+                                type="checkbox"
+                                checked={rowEnabled}
+                                onChange={(e) =>
+                                  setEditServerMatrix((prev) => ({
+                                    ...prev,
+                                    [cKey]: e.target.checked
+                                      ? ["vless_xhttp"]
+                                      : [],
+                                  }))
+                                }
+                                aria-label={`${cLabel}: ${p.label}`}
+                                className="h-3.5 w-3.5 cursor-pointer accent-sky-500"
+                              />
+                            ) : (
+                              <span className="text-[11px] text-[var(--text-muted)] opacity-50">
+                                —
+                              </span>
+                            )}
                           </td>
                         ))}
                       </tr>

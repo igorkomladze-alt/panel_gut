@@ -126,6 +126,10 @@ CREATE TABLE IF NOT EXISTS cascades (
     custom_cascade_domains_json TEXT NOT NULL DEFAULT '[]',
     custom_direct_domains_json TEXT NOT NULL DEFAULT '[]',
     service_routes_json TEXT NOT NULL DEFAULT '{}',
+    publish_in_subscription INTEGER NOT NULL DEFAULT 0,
+    subscription_label TEXT NOT NULL DEFAULT '',
+    entry_failover_enabled INTEGER NOT NULL DEFAULT 1,
+    entry_failover_active INTEGER NOT NULL DEFAULT 0,
     enabled INTEGER NOT NULL DEFAULT 1,
     status TEXT NOT NULL DEFAULT 'draft',
     created_at TEXT NOT NULL,
@@ -278,6 +282,22 @@ class Database:
             if "service_routes_json" not in cascade_cols:
                 conn.execute(
                     "ALTER TABLE cascades ADD COLUMN service_routes_json TEXT NOT NULL DEFAULT '{}'"
+                )
+            if "publish_in_subscription" not in cascade_cols:
+                conn.execute(
+                    "ALTER TABLE cascades ADD COLUMN publish_in_subscription INTEGER NOT NULL DEFAULT 0"
+                )
+            if "subscription_label" not in cascade_cols:
+                conn.execute(
+                    "ALTER TABLE cascades ADD COLUMN subscription_label TEXT NOT NULL DEFAULT ''"
+                )
+            if "entry_failover_enabled" not in cascade_cols:
+                conn.execute(
+                    "ALTER TABLE cascades ADD COLUMN entry_failover_enabled INTEGER NOT NULL DEFAULT 1"
+                )
+            if "entry_failover_active" not in cascade_cols:
+                conn.execute(
+                    "ALTER TABLE cascades ADD COLUMN entry_failover_active INTEGER NOT NULL DEFAULT 0"
                 )
             sync_cols = {
                 row["name"]

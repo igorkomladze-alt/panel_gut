@@ -254,6 +254,9 @@ class CascadeCreate(BaseModel):
     custom_cascade_domains: list[str] = Field(default_factory=list)
     custom_direct_domains: list[str] = Field(default_factory=list)
     service_routes: dict[str, str] = Field(default_factory=dict)
+    publish_in_subscription: bool = False
+    subscription_label: str = Field(default="", max_length=80)
+    entry_failover_enabled: bool = True
     enabled: bool = True
 
 
@@ -271,6 +274,9 @@ class CascadeUpdate(BaseModel):
     custom_cascade_domains: list[str] | None = None
     custom_direct_domains: list[str] | None = None
     service_routes: dict[str, str] | None = None
+    publish_in_subscription: bool | None = None
+    subscription_label: str | None = Field(default=None, max_length=80)
+    entry_failover_enabled: bool | None = None
     enabled: bool | None = None
 
 
@@ -292,6 +298,10 @@ class CascadeRead(BaseModel):
     custom_cascade_domains: list[str]
     custom_direct_domains: list[str]
     service_routes: dict[str, str] = Field(default_factory=dict)
+    publish_in_subscription: bool = False
+    subscription_label: str = ""
+    entry_failover_enabled: bool = True
+    entry_failover_active: bool = False
     enabled: bool
     status: Literal["draft", "ready", "active"]
     created_at: str

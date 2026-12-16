@@ -8,6 +8,7 @@ from typing import Any
 
 from app.drivers.base import ServiceDriver
 from app.drivers.decoy_site import render_decoy_site, resolve_decoy_template
+from app.drivers.subpage import render_subscription_page
 from app.runtime import has_letsencrypt_cert
 from app.state import AgentState
 
@@ -116,6 +117,7 @@ class GatewayDriver(ServiceDriver):
         subs_dir = self.data_dir / "gateway" / "subs"
         sub_file = subs_dir / sub_token
         self._atomic_write(sub_file, base64_payload.strip() + "\n", mode=0o644)
+        self._ensure_subpage_asset(subs_dir)
 
         clean_title = profile_title.strip() or "GutPanel"
         if all(ord(ch) < 128 for ch in clean_title):
@@ -124,25 +126,39 @@ class GatewayDriver(ServiceDriver):
             import base64 as _b64
 
             safe_title = "base64:" + _b64.b64encode(clean_title.encode("utf-8")).decode("ascii")
-        loc_block = (
-            f"location = /sub/{sub_token} {{\n"
+        loc_body = (
             f"    access_log off;\n"
+            f"    if ($sub_serve_html = 1) {{\n"
+            f"        rewrite ^ /_subpage/index.html last;\n"
+            f"    }}\n"
             f"    default_type text/plain;\n"
             f"    add_header Cache-Control \"no-store\" always;\n"
             f"    add_header Profile-Update-Interval \"6\" always;\n"
             f"    add_header Profile-Title \"{safe_title}\" always;\n"
         )
         if userinfo_header:
-            loc_block += f"    add_header Subscription-Userinfo \"{userinfo_header}\" always;\n"
+            loc_body += f"    add_header Subscription-Userinfo \"{userinfo_header}\" always;\n"
         if routing_b64:
-            loc_block += f'    add_header routing "happ://routing/onadd/{routing_b64}" always;\n'
+            loc_body += f'    add_header routing "happ://routing/onadd/{routing_b64}" always;\n'
         if max_devices > 0:
-            loc_block += f"    add_header hwid-limit \"{int(max_devices)}\" always;\n"
-        loc_block += f"    alias /var/www/vpspanel-subs/{sub_token};\n}}\n"
+            loc_body += f"    add_header hwid-limit \"{int(max_devices)}\" always;\n"
+        loc_body += f"    alias /var/www/vpspanel-subs/{sub_token};\n"
+
+        loc_block = (
+            f"location = /sub/{sub_token} {{\n{loc_body}}}\n"
+            f"location = /{sub_token} {{\n{loc_body}}}\n"
+        )
 
         snippet_file = subs_dir / "nginx_snippets" / f"{sub_token}.conf"
         self._atomic_write(snippet_file, loc_block, mode=0o644)
         return sub_file
+
+    def _ensure_subpage_asset(self, subs_dir: Path) -> Path:
+        subpage_file = subs_dir / "_subpage" / "index.html"
+        html = render_subscription_page()
+        if not subpage_file.is_file() or subpage_file.read_text(encoding="utf-8") != html:
+            self._atomic_write(subpage_file, html, mode=0o644)
+        return subpage_file
 
     def revoke_subscription(self, sub_token: str) -> bool:
         if not SUB_TOKEN_RE.match(sub_token):
@@ -298,7 +314,8 @@ class GatewayDriver(ServiceDriver):
         if self_steal_active:
             # Xray XHTTP over HTTP/2 cleartext (h2c) behind NGINX:
             # grpc_pass speaks native HTTP/2 to Xray without HTTP/1.1 buffering/truncation.
-            xhttp_location = f"""
+            xhttp_blocks = [
+                f"""
     location ^~ {xhttp_path} {{
         grpc_pass grpc://127.0.0.1:{gw.xray_xhttp_internal_port};
         grpc_set_header Host $host;
@@ -308,8 +325,30 @@ class GatewayDriver(ServiceDriver):
         client_body_timeout 3600s;
         grpc_read_timeout 3600s;
         grpc_send_timeout 3600s;
-    }}
-"""
+    }}"""
+            ]
+            for c_item in state.stack.cascades:
+                c_path = (c_item.inbound_path or "").strip()
+                if not (c_item.enabled and c_path and c_item.inbound_port > 0):
+                    continue
+                if not c_path.startswith("/"):
+                    c_path = "/" + c_path
+                if not XHTTP_PATH_RE.match(c_path) or c_path == xhttp_path:
+                    continue
+                xhttp_blocks.append(
+                    f"""
+    location ^~ {c_path} {{
+        grpc_pass grpc://127.0.0.1:{int(c_item.inbound_port)};
+        grpc_set_header Host $host;
+        grpc_set_header X-Real-IP $remote_addr;
+        grpc_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        client_max_body_size 0;
+        client_body_timeout 3600s;
+        grpc_read_timeout 3600s;
+        grpc_send_timeout 3600s;
+    }}"""
+                )
+            xhttp_location = "".join(xhttp_blocks) + "\n"
 
         http80_location = (
             f"    location / {{\n        return 301 https://{domain}$request_uri;\n    }}\n"
@@ -391,6 +430,17 @@ server {{
 
     include /var/www/vpspanel-subs/nginx_snippets/*.conf;
 
+    location = /_subpage/index.html {{
+        internal;
+        access_log off;
+        default_type text/html;
+        add_header Cache-Control "no-store" always;
+        add_header X-Robots-Tag "noindex, nofollow" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        alias /var/www/vpspanel-subs/_subpage/index.html;
+    }}
+
     root /var/www/vpspanel-subs/_unified_html;
     index index.html;
 
@@ -400,8 +450,25 @@ server {{
 }}
 """
 
+        subpage_maps = """map $http_accept $sub_wants_html {
+    default 0;
+    ~*text/html 1;
+}
+
+map $http_user_agent $sub_is_vpn_ua {
+    default 0;
+    ~*(Happ|Hiddify|Clash|Mihomo|FlClash|Koala|Shadowrocket|Streisand|v2ray|sing-box|Karing|Stash|Neko|Quantumult|Surge|Loon|FoXray|V2Box|curl|wget|python|Go-http-client|okhttp|Dart|Prizrak|vpn4tv) 1;
+}
+
+map "$arg_format:$sub_wants_html:$sub_is_vpn_ua:$http_user_agent" $sub_serve_html {
+    default 0;
+    ~^:1:0:Mozilla/ 1;
+}
+"""
+
         nginx_conf = f"""server_tokens off;
 
+{subpage_maps}
 server {{
     listen 80 default_server;
     server_name {server_name};
@@ -427,6 +494,17 @@ server {{
     add_header X-Content-Type-Options "nosniff" always;
 
     include /var/www/vpspanel-subs/nginx_snippets/*.conf;
+
+    location = /_subpage/index.html {{
+        internal;
+        access_log off;
+        default_type text/html;
+        add_header Cache-Control "no-store" always;
+        add_header X-Robots-Tag "noindex, nofollow" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        alias /var/www/vpspanel-subs/_subpage/index.html;
+    }}
 {xhttp_location}
     root /usr/share/nginx/html;
     index index.html;
@@ -444,6 +522,7 @@ server {{
         )
 
         (gw_dir / "subs" / "nginx_snippets").mkdir(parents=True, exist_ok=True)
+        self._ensure_subpage_asset(gw_dir / "subs")
         # Legacy paths stay for readers. The containers mount the directories below,
         # so replacing a file inside them is visible without recreating the mount.
         self._atomic_write(gw_dir / "haproxy.cfg", haproxy_cfg, mode=0o644)

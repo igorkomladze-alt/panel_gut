@@ -274,20 +274,20 @@ def render_xkeen_05_routing(profile: RoutingProfileRead) -> str:
     return json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
 
 
-def render_mihomo_yaml(
+def _build_mihomo_proxies_for_request(
     req: SubscriptionRequest,
-    profile: RoutingProfileRead,
-) -> str:
-    """Render Keenetic XKeen Mihomo (Clash Meta) config with auto-update provider + split rules."""
+    *,
+    name_prefix: str = "",
+) -> list[dict[str, Any]]:
     proxies: list[dict[str, Any]] = []
-    proxy_names: list[str] = []
     allowed = set(req.enabled_protocols)
     allow_xhttp = "vless_xhttp" in allowed
     allow_vision = "vless_vision" in allowed
+    base = name_prefix or req.client_name
 
     if req.vless_uuid and req.self_steal_active:
         if allow_xhttp:
-            xhttp_name = f"{req.client_name}-xhttp"
+            xhttp_name = f"{base}-xhttp"
             sni = req.xhttp_sni or req.server_host
             proxies.append(
                 {
@@ -308,10 +308,9 @@ def render_mihomo_yaml(
                     },
                 }
             )
-            proxy_names.append(xhttp_name)
 
         if allow_vision and req.reality_public_key:
-            vision_name = f"{req.client_name}-vision"
+            vision_name = f"{base}-vision"
             proxies.append(
                 {
                     "name": vision_name,
@@ -331,9 +330,8 @@ def render_mihomo_yaml(
                     },
                 }
             )
-            proxy_names.append(vision_name)
     elif req.vless_uuid and req.reality_public_key:
-        vless_name = f"{req.client_name}-vless"
+        vless_name = f"{base}-vless"
         sni = req.xhttp_sni if req.vless_transport == "xhttp" else req.reality_sni
         vless_proxy: dict[str, Any] = {
             "name": vless_name,
@@ -367,14 +365,13 @@ def render_mihomo_yaml(
         else:
             vless_proxy["network"] = req.vless_transport
         proxies.append(vless_proxy)
-        proxy_names.append(vless_name)
 
     if (
         "hysteria2" in set(req.enabled_protocols)
         and req.hysteria2_password
         and (not req.hysteria2_insecure or req.hysteria2_pin_sha256)
     ):
-        hy2_name = f"{req.client_name}-hy2"
+        hy2_name = f"{base}-hy2"
         # Server uses auth.type=userpass ("user:password"), so Mihomo must send "user:password"
         hy2_proxy: dict[str, Any] = {
             "name": hy2_name,
@@ -393,14 +390,16 @@ def render_mihomo_yaml(
             hy2_proxy["obfs"] = "salamander"
             hy2_proxy["obfs-password"] = req.hysteria2_obfs_password
         proxies.append(hy2_proxy)
-        proxy_names.append(hy2_name)
 
+    return proxies
+
+
+def _build_mihomo_rules(profile: RoutingProfileRead) -> list[str]:
     rules: list[str] = [
         "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
         "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
         "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
     ]
-
     for dom in profile.custom_direct_domains:
         rules.append(f"DOMAIN-SUFFIX,{dom},DIRECT")
 
@@ -422,6 +421,16 @@ def render_mihomo_yaml(
         rules.append("DOMAIN-SUFFIX,xn--p1ai,DIRECT")
         rules.append("GEOIP,RU,DIRECT")
         rules.append("MATCH,PROXY")
+    return _dedupe(rules)
+
+
+def render_mihomo_yaml(
+    req: SubscriptionRequest,
+    profile: RoutingProfileRead,
+) -> str:
+    """Render Keenetic XKeen Mihomo (Clash Meta) config with auto-update provider + split rules."""
+    proxies = _build_mihomo_proxies_for_request(req)
+    proxy_names = [str(p["name"]) for p in proxies]
 
     doc: dict[str, Any] = {
         "mixed-port": 7890,
@@ -466,7 +475,100 @@ def render_mihomo_yaml(
         select_group["use"] = ["vpspanel"]
 
     doc["proxy-groups"] = [select_group, auto_group]
-    doc["rules"] = _dedupe(rules)
+    doc["rules"] = _build_mihomo_rules(profile)
+
+    return yaml.safe_dump(doc, sort_keys=False, allow_unicode=True)
+
+
+def render_mihomo_multi_yaml(
+    requests: list[SubscriptionRequest],
+    profile: RoutingProfileRead,
+) -> str:
+    """Render multi-server Mihomo config with automatic fallback (cascade first, direct backup)."""
+    if not requests:
+        return ""
+    if len(requests) == 1:
+        return render_mihomo_yaml(requests[0], profile)
+
+    primary = requests[0]
+    proxies: list[dict[str, Any]] = []
+    cascade_names: list[str] = []
+    direct_names: list[str] = []
+    seen_names: set[str] = set()
+
+    for idx, req in enumerate(requests):
+        label = (req.server_label or req.server_host or f"node-{idx + 1}").strip()
+        is_cascade = (req.vless_path or "").startswith("/xh-") or ("каскад" in label.lower())
+        built = _build_mihomo_proxies_for_request(req, name_prefix=label)
+        for p in built:
+            name = str(p["name"])
+            if name in seen_names:
+                name = f"{name}-{idx + 1}"
+                p["name"] = name
+            seen_names.add(name)
+            proxies.append(p)
+            if is_cascade:
+                cascade_names.append(name)
+            else:
+                direct_names.append(name)
+
+    all_names = [str(p["name"]) for p in proxies]
+    fallback_order = [*cascade_names, *direct_names] if cascade_names else list(all_names)
+
+    doc: dict[str, Any] = {
+        "mixed-port": 7890,
+        "allow-lan": True,
+        "mode": "rule",
+        "log-level": "warning",
+        "proxies": proxies,
+    }
+
+    if primary.sub_url:
+        doc["proxy-providers"] = {
+            "vpspanel": {
+                "type": "http",
+                "url": primary.sub_url,
+                "interval": 3600,
+                "path": "./providers/vpspanel.yaml",
+                "health-check": {
+                    "enable": True,
+                    "url": "https://www.gstatic.com/generate_204",
+                    "interval": 60,
+                },
+            }
+        }
+
+    fallback_group: dict[str, Any] = {
+        "name": "FAILOVER (Авто-резерв)",
+        "type": "fallback",
+        "url": "https://www.gstatic.com/generate_204",
+        "interval": 30,
+        "proxies": fallback_order or ["DIRECT"],
+    }
+    if primary.sub_url:
+        fallback_group["use"] = ["vpspanel"]
+
+    auto_group: dict[str, Any] = {
+        "name": "AUTO (Автовыбор)",
+        "type": "url-test",
+        "url": "https://www.gstatic.com/generate_204",
+        "interval": 300,
+        "tolerance": 50,
+        "proxies": all_names or ["DIRECT"],
+    }
+    if primary.sub_url:
+        auto_group["use"] = ["vpspanel"]
+
+    select_group: dict[str, Any] = {
+        "name": "PROXY",
+        "type": "select",
+        "proxies": ["FAILOVER (Авто-резерв)", "AUTO (Автовыбор)", *all_names, "DIRECT"],
+    }
+    if primary.sub_url:
+        select_group["use"] = ["vpspanel"]
+
+    doc["proxy-groups"] = [select_group, fallback_group, auto_group]
+    doc["rules"] = _build_mihomo_rules(profile)
 
     return yaml.safe_dump(doc, sort_keys=False, allow_unicode=True)
 

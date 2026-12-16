@@ -135,30 +135,45 @@ def _category_domains(cat_id: str) -> list[str]:
 def build_live_cascade_payload(
     cascade: CascadeRead,
     exit_specs: dict[str, LiveExitSpec],
+    *,
+    isolated_inbound: bool = False,
 ) -> dict[str, Any]:
-    """Build real Xray-core CascadeApplyConfig payload to push to Entry Server (Server 1)."""
+    """Build real Xray-core CascadeApplyConfig payload to push to Entry Server (Server 1).
+
+    When isolated_inbound=True, every outbound, balancer, and routing rule is namespaced
+    to this cascade's dedicated XHTTP inbound (`cascade-in-<id>` at `/xh-<id>`), allowing
+    multiple independent cascades on the same Entry VPS without touching direct traffic.
+    """
     if cascade.exit_server_id not in exit_specs:
         raise ValueError(f"Нет параметров подключения к выходному серверу {cascade.exit_server_name}")
+
+    prefix = f"c-{cascade.id[:8]}-" if isolated_inbound else ""
+    inbound_tag = f"cascade-in-{cascade.id}" if isolated_inbound else ""
+    inbound_path = f"/xh-{cascade.id}" if isolated_inbound else ""
 
     tag_by_server_id: dict[str, str] = {}
     outbounds: list[dict[str, Any]] = []
 
-    primary_spec = exit_specs[cascade.exit_server_id]
-    tag_by_server_id[cascade.exit_server_id] = "cascade-exit-primary"
-    outbounds.append(_build_vless_reality_outbound("cascade-exit-primary", primary_spec))
+    primary_tag = f"{prefix}cascade-exit-primary"
+    backup_tag = f"{prefix}cascade-exit-backup"
+    balancer_tag = f"{prefix}cascade-failover"
 
-    selector = ["cascade-exit-primary"]
+    primary_spec = exit_specs[cascade.exit_server_id]
+    tag_by_server_id[cascade.exit_server_id] = primary_tag
+    outbounds.append(_build_vless_reality_outbound(primary_tag, primary_spec))
+
+    selector = [primary_tag]
     if cascade.backup_exit_server_id and cascade.backup_exit_server_id in exit_specs:
         backup_spec = exit_specs[cascade.backup_exit_server_id]
-        tag_by_server_id[cascade.backup_exit_server_id] = "cascade-exit-backup"
-        outbounds.append(_build_vless_reality_outbound("cascade-exit-backup", backup_spec))
-        selector.append("cascade-exit-backup")
+        tag_by_server_id[cascade.backup_exit_server_id] = backup_tag
+        outbounds.append(_build_vless_reality_outbound(backup_tag, backup_spec))
+        selector.append(backup_tag)
 
     # Additional exit servers used in service_routes (e.g., 3rd VPS for specific services like AI/YouTube)
     for srv_id, spec in exit_specs.items():
         if srv_id in tag_by_server_id:
             continue
-        tag = f"cascade-exit-{srv_id}"
+        tag = f"{prefix}cascade-exit-{srv_id}"
         tag_by_server_id[srv_id] = tag
         outbounds.append(_build_vless_reality_outbound(tag, spec))
 
@@ -168,7 +183,7 @@ def build_live_cascade_payload(
         and cascade.failover_enabled
     )
     target_key = "balancerTag" if use_failover else "outboundTag"
-    target_val = "cascade-failover" if use_failover else "cascade-exit-primary"
+    target_val = balancer_tag if use_failover else primary_tag
 
     rules: list[dict[str, Any]] = []
 
@@ -217,10 +232,23 @@ def build_live_cascade_payload(
                     target_key: target_val,
                 }
             )
+        ru_cat = ROUTING_CATEGORIES.get("ru-direct")
+        ru_direct_domains: list[str] = [
+            "geosite:category-ru",
+            "geosite:yandex",
+            "domain:yandex.net",
+            "domain:yandex.com",
+            "domain:yastatic.net",
+            "regexp:\\.(ru|su|xn--p1ai)$",
+        ]
+        if ru_cat:
+            ru_direct_domains.extend(ru_cat.geosites)
+            ru_direct_domains.extend(f"domain:{d}" for d in ru_cat.domains)
+        deduped_ru_domains = list(dict.fromkeys(ru_direct_domains))
         rules.append(
             {
                 "type": "field",
-                "domain": ["geosite:category-ru", "regexp:\\.(ru|su|xn--p1ai)$"],
+                "domain": deduped_ru_domains,
                 "outboundTag": "direct",
             }
         )
@@ -228,6 +256,10 @@ def build_live_cascade_payload(
         rules.append({"type": "field", "network": "tcp,udp", target_key: target_val})
     else:
         rules.append({"type": "field", "network": "tcp,udp", target_key: target_val})
+
+    if isolated_inbound:
+        for r in rules:
+            r["inboundTag"] = [inbound_tag]
 
     observatory: dict[str, Any] | None = None
     balancers: list[dict[str, Any]] = []
@@ -239,7 +271,7 @@ def build_live_cascade_payload(
         }
         balancers = [
             {
-                "tag": "cascade-failover",
+                "tag": balancer_tag,
                 "selector": selector,
                 "strategy": {"type": "leastPing"},
             }
@@ -249,6 +281,8 @@ def build_live_cascade_payload(
         "enabled": True,
         "cascade_id": cascade.id,
         "cascade_name": cascade.name,
+        "inbound_tag": inbound_tag,
+        "inbound_path": inbound_path,
         "outbounds": outbounds,
         "routing_rules": rules,
         "observatory": observatory,

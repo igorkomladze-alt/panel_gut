@@ -25,6 +25,7 @@ from app.fleet import FleetHealthReport, collect_fleet_health, invalidate_securi
 from app.geoip import country_code_to_flag, lookup_host_geoip, prepend_country_flag
 from app.jobs import InstallJobManager, InstallJobStatus
 from app.monitor import (
+    client_cascade_protocols,
     poll_server_stats,
     run_stats_poll_loop,
     server_sync_lock,
@@ -229,6 +230,10 @@ class WatchdogTestAlertRequest(BaseModel):
     channel: str = Field(default="macos")
 
 
+class CascadeFailoverRequest(BaseModel):
+    active: bool
+
+
 class DeleteServerRequest(BaseModel):
     mode: Literal["panel_only", "clean_stack", "clean_vps"] = "panel_only"
     delete_backups: bool = False
@@ -267,6 +272,8 @@ class SubscriptionSettingsPayload(BaseModel):
     # Ask every connected node for a Let's Encrypt cert of the unified domain.
     # Off by default so a domain-only save does not start Certbot.
     issue_certificate: bool = False
+    # Optional list of server IDs included in multi-server subscriptions (None keeps saved / all).
+    multi_server_ids: list[str] | None = None
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -438,6 +445,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         proxy=proxy,
         connect_server_fn=_connect_server_tunnel,
         disconnect_server_fn=lambda sid: _disconnect_server_tunnel(sid, manual=False),
+        cascades_repo=cascades_repo,
+        on_cascade_failover_change=lambda: _republish_all_connected_subscriptions(),
     )
     bot_manager = BotRuntimeManager(
         settings=cfg,
@@ -1387,6 +1396,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def _get_unified_subscription_domain() -> str:
         return str(_subscription_settings().get("unified_domain") or "").strip().lower().rstrip(".")
 
+    def _get_multi_subscription_server_ids() -> list[str] | None:
+        saved = _subscription_settings()
+        if "multi_server_ids" not in saved or saved.get("multi_server_ids") is None:
+            return None
+        raw = saved.get("multi_server_ids")
+        if not isinstance(raw, list):
+            return None
+        return list(dict.fromkeys(str(item).strip() for item in raw if str(item).strip()))
+
     def _get_unified_tls_email() -> str:
         return str(_subscription_settings().get("tls_email") or "").strip()
 
@@ -1617,6 +1635,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "tls_email": _get_unified_tls_email(),
             "decoy": _public_unified_decoy(_get_unified_decoy_config()),
             "certificates": await _unified_certificate_status(),
+            "multi_server_ids": _get_multi_subscription_server_ids(),
         }
 
     @app.put("/api/settings/subscription")
@@ -1642,6 +1661,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if tls_email and not _re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+\Z", tls_email):
             raise HTTPException(status_code=400, detail="Некорректная почта для Let's Encrypt")
 
+        prev_domain = _get_unified_subscription_domain()
         stored_cfg = _get_unified_decoy_config()
         if payload.decoy is None:
             decoy_cfg = stored_cfg
@@ -1681,12 +1701,37 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 decoy_cfg["template"] = "random"
                 decoy_cfg["custom_html"] = ""
 
+        if payload.multi_server_ids is None:
+            multi_server_ids = _get_multi_subscription_server_ids()
+        else:
+            known_ids = {s.id for s in repo.list_servers()}
+            multi_server_ids = list(
+                dict.fromkeys(
+                    str(sid).strip()
+                    for sid in payload.multi_server_ids
+                    if str(sid).strip() in known_ids
+                )
+            )
+
         settings_repo.set_json(
             "subscription",
-            {"unified_domain": raw, "tls_email": tls_email, "decoy": decoy_cfg},
+            {
+                "unified_domain": raw,
+                "tls_email": tls_email,
+                "decoy": decoy_cfg,
+                "multi_server_ids": multi_server_ids,
+            },
         )
         srv_upd, subs_upd = await _republish_all_connected_subscriptions()
-        decoy_result = await _apply_unified_decoy(raw, decoy_cfg)
+        if payload.decoy is None and raw == prev_domain and not payload.issue_certificate:
+            decoy_result: dict[str, Any] = {
+                "applied": [],
+                "unchanged": [],
+                "failed": [],
+                "skipped_offline": [],
+            }
+        else:
+            decoy_result = await _apply_unified_decoy(raw, decoy_cfg)
         if decoy_error:
             decoy_result["error"] = decoy_error
         decoy_result["config"] = _public_unified_decoy(decoy_cfg)
@@ -1703,6 +1748,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {
             "unified_domain": raw,
             "tls_email": tls_email,
+            "multi_server_ids": multi_server_ids,
             "republished_servers": srv_upd,
             "republished_subscriptions": subs_upd,
             "decoy": decoy_result,
@@ -1899,6 +1945,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             and (tunnels.get_local_port(other.id) is not None or _has_cached_stack(other.id))
         ]
         ordered_servers = [srv, *extra_connected]
+        allowed_multi_ids = _get_multi_subscription_server_ids()
+        if allowed_multi_ids is not None:
+            allowed_set = set(allowed_multi_ids)
+            ordered_servers = [item for item in ordered_servers if item.id in allowed_set]
 
         if client.server_protocols:
             selected_pairs = [
@@ -1906,18 +1956,93 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 for item in ordered_servers
                 if item.id in client.server_protocols and len(client.server_protocols[item.id]) > 0
             ]
-            if not selected_pairs:
-                req = await _build_subscription_request(
-                    client,
-                    srv,
-                    include_server_label=False,
-                    enabled_protocols=[],
-                )
-                return _with_pending(build_subscription_bundle(req, routing_profile), [srv])
         else:
             selected_pairs = [(item, client.enabled_protocols) for item in ordered_servers]
 
-        multi = len(selected_pairs) > 1
+        # Build isolated published cascade profiles (e.g. RU -> Finland / RU -> NL)
+        all_servers_map = {s.id: s for s in repo.list_servers()}
+        cascade_reqs: list[SubscriptionRequest] = []
+        cascade_nodes: list[ServerRead] = []
+        for cascade in cascades_repo.list_cascades():
+            if not (cascade.enabled and cascade.status == "active" and cascade.publish_in_subscription):
+                continue
+            cascade_protos = client_cascade_protocols(client, cascade.id)
+            if "vless_xhttp" not in cascade_protos:
+                continue
+
+            base_label = (cascade.subscription_label or "").strip() or (
+                f"{cascade.exit_server_name or 'Каскад'} · Каскад"
+            )
+            in_failover = bool(cascade.entry_failover_active)
+            if in_failover:
+                target_srv = all_servers_map.get(cascade.exit_server_id)
+                if (
+                    target_srv is None
+                    or (
+                        tunnels.get_local_port(target_srv.id) is None
+                        and not _has_cached_stack(target_srv.id)
+                    )
+                ) and cascade.backup_exit_server_id:
+                    target_srv = all_servers_map.get(cascade.backup_exit_server_id)
+                if target_srv is None or (
+                    tunnels.get_local_port(target_srv.id) is None
+                    and not _has_cached_stack(target_srv.id)
+                ):
+                    continue
+                failover_protos = [
+                    p for p in ("vless_xhttp", "vless_vision") if p in cascade_protos
+                ] or ["vless_xhttp"]
+                req_item = await _build_subscription_request(
+                    client,
+                    target_srv,
+                    include_server_label=True,
+                    enabled_protocols=failover_protos,
+                    stack_cache=stack_cache,
+                )
+                cascade_reqs.append(
+                    req_item.model_copy(
+                        update={
+                            "server_label": f"{base_label} · Резерв",
+                        }
+                    )
+                )
+                cascade_nodes.append(target_srv)
+            else:
+                entry_srv = all_servers_map.get(cascade.entry_server_id)
+                if entry_srv is None or (
+                    tunnels.get_local_port(entry_srv.id) is None
+                    and not _has_cached_stack(entry_srv.id)
+                ):
+                    continue
+                req_item = await _build_subscription_request(
+                    client,
+                    entry_srv,
+                    include_server_label=True,
+                    enabled_protocols=["vless_xhttp"],
+                    stack_cache=stack_cache,
+                )
+                cascade_reqs.append(
+                    req_item.model_copy(
+                        update={
+                            "server_label": base_label,
+                            "vless_path": f"/xh-{cascade.id}",
+                            "include_vision_fallback": False,
+                        }
+                    )
+                )
+                cascade_nodes.append(entry_srv)
+
+        if not selected_pairs and not cascade_reqs:
+            req = await _build_subscription_request(
+                client,
+                srv,
+                include_server_label=False,
+                enabled_protocols=[],
+                stack_cache=stack_cache,
+            )
+            return _with_pending(build_subscription_bundle(req, routing_profile), [srv])
+
+        multi = (len(selected_pairs) + len(cascade_reqs)) > 1
         reqs = [
             await _build_subscription_request(
                 client,
@@ -1928,9 +2053,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
             for item, protos in selected_pairs
         ]
+        reqs.extend(cascade_reqs)
+        all_nodes = [item for item, _protos in selected_pairs] + cascade_nodes
         return _with_pending(
             build_multi_server_subscription_bundle(reqs, routing_profile),
-            [item for item, _protos in selected_pairs],
+            all_nodes,
         )
 
     async def _publish_all_subscriptions_detailed(server_id: str) -> dict[str, Any]:
@@ -2577,6 +2704,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.patch("/api/cascades/{cascade_id}", response_model=CascadeRead)
     async def update_cascade(cascade_id: str, payload: CascadeUpdate) -> CascadeRead:
+        before = cascades_repo.get_cascade(cascade_id)
+        if not before:
+            raise HTTPException(status_code=404, detail="Каскад не найден")
         if payload.entry_server_id and not repo.get_server(payload.entry_server_id):
             raise HTTPException(status_code=404, detail="Входной сервер (Сервер 1) не найден")
         if payload.exit_server_id and not repo.get_server(payload.exit_server_id):
@@ -2589,6 +2719,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if not updated:
             raise HTTPException(status_code=404, detail="Каскад не найден")
+        if before.status == "active" and payload.enabled is False:
+            disabled, _ = await _disable_cascade_on_entry_server(before)
+            if disabled:
+                updated = cascades_repo.set_status(cascade_id, "ready") or updated
+        elif (
+            before.status == "active"
+            and not before.publish_in_subscription
+            and updated.publish_in_subscription
+            and updated.enabled
+        ):
+            with suppress(Exception):
+                await apply_cascade_live(cascade_id)
+                updated = cascades_repo.get_cascade(cascade_id) or updated
+                return updated
+        if before.status == "active" and (
+            before.publish_in_subscription or updated.publish_in_subscription
+        ):
+            if (
+                payload.subscription_label is not None
+                or payload.publish_in_subscription is not None
+                or payload.enabled is not None
+                or payload.entry_failover_enabled is not None
+            ):
+                with suppress(Exception):
+                    await _republish_all_connected_subscriptions()
         return updated
 
     def _collect_cascade_exit_ids(cascade: CascadeRead) -> list[str]:
@@ -2770,10 +2925,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if entry_port is None:
             return False, [f"Входной сервер «{entry_srv.name}» недоступен: каскад не отключён на нём"]
         try:
+            clear_path = (
+                f"api/cascade/clear?cascade_id={cascade.id}"
+                if cascade.publish_in_subscription
+                else "api/cascade/clear"
+            )
             await proxy.request(
                 local_port=entry_port,
                 method="POST",
-                path="api/cascade/clear",
+                path=clear_path,
                 timeout_override=60.0,
             )
         except AgentProxyError as exc:
@@ -2814,6 +2974,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         deleted = cascades_repo.delete_cascade(cascade_id)
         if not deleted:
             raise HTTPException(status_code=404, detail="Каскад не найден")
+        if existing.status == "active" and existing.publish_in_subscription:
+            with suppress(Exception):
+                await _republish_all_connected_subscriptions()
         return {
             "deleted": True,
             "cleaned_exit_servers": cleaned_exits,
@@ -2958,7 +3121,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 self_steal_active=self_steal,
             )
 
-        live_payload = build_live_cascade_payload(cascade, exit_specs)
+        live_payload = build_live_cascade_payload(
+            cascade,
+            exit_specs,
+            isolated_inbound=bool(cascade.publish_in_subscription),
+        )
         try:
             agent_res = await proxy.request(
                 local_port=entry_port,
@@ -2971,11 +3138,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
         updated = cascades_repo.set_status(cascade_id, "active")
+        republished_ok = 0
+        republished_total = 0
+        if cascade.publish_in_subscription:
+            with suppress(Exception):
+                await _sync_single_server(entry_srv, restart_services=True)
+            with suppress(Exception):
+                republished_ok, republished_total = await _republish_all_connected_subscriptions()
         return {
             "ok": True,
             "cascade": updated.model_dump() if updated else cascade.model_dump(),
             "agent": agent_res,
-            "message": f"Каскад «{cascade.name}» применён на сервере «{entry_srv.name}»",
+            "republished_servers": republished_ok,
+            "total_servers": republished_total,
+            "message": (
+                f"Каскад «{cascade.name}» применён на «{entry_srv.name}» и добавлен в подписки"
+                if cascade.publish_in_subscription
+                else f"Каскад «{cascade.name}» применён на сервере «{entry_srv.name}»"
+            ),
         }
 
     @app.post("/api/cascades/{cascade_id}/clear")
@@ -2998,28 +3178,70 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             entry_port = st.local_port
 
         try:
+            clear_path = (
+                f"api/cascade/clear?cascade_id={cascade_id}"
+                if cascade.publish_in_subscription
+                else "api/cascade/clear"
+            )
             agent_res = await proxy.request(
                 local_port=entry_port,
                 method="POST",
-                path="api/cascade/clear",
+                path=clear_path,
                 timeout_override=60.0,
             )
         except AgentProxyError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
         updated = cascades_repo.set_status(cascade_id, "ready")
+        if cascade.entry_failover_active:
+            updated = cascades_repo.set_entry_failover_active(cascade_id, False) or updated
         cleaned_exits, cleanup_warnings, failed_exits = await _cleanup_unused_cascade_exits(
             cascade,
             exclude_cascade_id=cascade_id,
         )
         _queue_exit_cleanups(failed_exits)
+        republished_ok = 0
+        republished_total = 0
+        if cascade.publish_in_subscription:
+            with suppress(Exception):
+                republished_ok, republished_total = await _republish_all_connected_subscriptions()
         return {
             "ok": True,
             "cascade": updated.model_dump() if updated else cascade.model_dump(),
             "agent": agent_res,
             "cleaned_exit_servers": cleaned_exits,
             "warnings": cleanup_warnings,
+            "republished_servers": republished_ok,
+            "total_servers": republished_total,
             "message": f"Каскад «{cascade.name}» отключён на сервере «{entry_srv.name}»",
+        }
+
+    @app.post("/api/cascades/{cascade_id}/failover")
+    async def toggle_cascade_failover(
+        cascade_id: str,
+        payload: CascadeFailoverRequest,
+    ) -> dict[str, Any]:
+        cascade = cascades_repo.get_cascade(cascade_id)
+        if not cascade:
+            raise HTTPException(status_code=404, detail="Каскад не найден")
+        updated = cascades_repo.set_entry_failover_active(cascade_id, payload.active)
+        if not updated:
+            raise HTTPException(status_code=404, detail="Каскад не найден")
+        republished_ok = 0
+        republished_total = 0
+        if updated.publish_in_subscription:
+            with suppress(Exception):
+                republished_ok, republished_total = await _republish_all_connected_subscriptions()
+        return {
+            "ok": True,
+            "cascade": updated.model_dump(),
+            "republished_servers": republished_ok,
+            "total_servers": republished_total,
+            "message": (
+                f"Каскад «{updated.name}» переключён на прямой резерв ({updated.exit_server_name})"
+                if payload.active
+                else f"Каскад «{updated.name}» возвращён в штатный режим ({updated.entry_server_name} → {updated.exit_server_name})"
+            ),
         }
 
     # --- Ad-hoc subscription builder ---

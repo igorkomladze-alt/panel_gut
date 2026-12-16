@@ -7,6 +7,7 @@ from urllib.parse import quote, urlencode
 from app.db.models import RoutingProfileRead, SubscriptionBundle, SubscriptionRequest
 from app.routing.exporters import (
     render_happ_routing,
+    render_mihomo_multi_yaml,
     render_mihomo_yaml,
     render_xkeen_04_outbounds,
     render_xkeen_05_routing,
@@ -243,10 +244,12 @@ def build_multi_server_subscription_bundle(
         included.append(req.server_label or req.server_host)
 
     encoded = base64.b64encode("\n".join(all_uris).encode("utf-8")).decode("ascii")
+    profile = routing_profile or RoutingProfileRead()
     return primary_bundle.model_copy(
         update={
             "included_servers": included,
             "uris": all_uris,
             "subscription_base64": encoded,
+            "mihomo_yaml": render_mihomo_multi_yaml(requests, profile),
         }
     )

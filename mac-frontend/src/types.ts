@@ -305,6 +305,10 @@ export interface CascadeItem {
   custom_cascade_domains: string[];
   custom_direct_domains: string[];
   service_routes?: Record<string, string>;
+  publish_in_subscription: boolean;
+  subscription_label: string;
+  entry_failover_enabled: boolean;
+  entry_failover_active: boolean;
   enabled: boolean;
   status: "draft" | "ready" | "active";
   created_at: string;
@@ -325,6 +329,9 @@ export interface CascadeCreatePayload {
   custom_cascade_domains: string[];
   custom_direct_domains: string[];
   service_routes?: Record<string, string>;
+  publish_in_subscription?: boolean;
+  subscription_label?: string;
+  entry_failover_enabled?: boolean;
   enabled: boolean;
 }
 
@@ -521,6 +528,7 @@ export interface SubscriptionSettings {
   tls_email: string;
   decoy: UnifiedDecoyConfig;
   certificates: UnifiedCertificateStatus[];
+  multi_server_ids?: string[] | null;
 }
 
 export interface UnifiedTlsResult {

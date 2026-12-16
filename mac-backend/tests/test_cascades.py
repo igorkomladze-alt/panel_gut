@@ -151,3 +151,211 @@ def test_cascade_crud_validation_and_preview(tmp_path: Path) -> None:
     del_resp = client.delete(f"/api/cascades/{cid}")
     assert del_resp.status_code == 200
     assert client.get("/api/cascades").json() == []
+
+
+def test_multi_cascade_subscription_export_and_entry_failover(tmp_path: Path) -> None:
+    import asyncio
+    from urllib.parse import unquote
+    import yaml
+
+    from app.db import CascadeRepository, ClientRepository, Database, ServerRepository, SettingsRepository
+    from app.monitor import build_agent_clients_payload
+    from app.watchdog import WatchdogService
+
+    cfg = Settings(db_path=tmp_path / "multi_cascade.db", stats_poll_interval_seconds=0)
+    app = create_app(cfg)
+    client = TestClient(app, base_url="http://127.0.0.1:8797")
+
+    s_bridge = client.post(
+        "/api/servers",
+        json={"name": "Bridge", "ssh_alias": "bridge-node", "host": "203.0.113.10", "domain": "bridge.example.org"},
+    ).json()
+    s_exit_a = client.post(
+        "/api/servers",
+        json={"name": "Exit A", "ssh_alias": "exit-a", "host": "198.51.100.10", "domain": "exit-a.example.org"},
+    ).json()
+    s_exit_b = client.post(
+        "/api/servers",
+        json={"name": "Exit B", "ssh_alias": "exit-b", "host": "198.51.100.20", "domain": "exit-b.example.org"},
+    ).json()
+
+    db = Database(cfg.db_path)
+    settings_repo = SettingsRepository(db)
+    for srv, dom in [
+        (s_bridge, "bridge.example.org"),
+        (s_exit_a, "exit-a.example.org"),
+        (s_exit_b, "exit-b.example.org"),
+    ]:
+        settings_repo.set_json(
+            f"stack_cache:{srv['id']}",
+            {
+                "gateway": {"domain": dom, "self_steal": True, "self_steal_active": True},
+                "xray": {
+                    "reality_public_key": f"pbk-{srv['id']}",
+                    "reality_short_id": "a1b2c3d4",
+                    "reality_sni": dom,
+                    "xhttp_sni": dom,
+                    "transport": "xhttp",
+                    "path": "/xhttp",
+                    "xhttp_mode": "auto",
+                    "utls_fingerprint": "firefox",
+                },
+                "hysteria2": {"listen_port": 443, "insecure": False, "sni": dom},
+            },
+        )
+    settings_repo.set_json("multi_subscription_servers", {"server_ids": [s_exit_a["id"], s_exit_b["id"]]})
+
+    user = client.post(
+        "/api/clients",
+        json={
+            "name": "alice",
+            "multi_server_enabled": True,
+            "enabled_protocols": ["vless_xhttp", "vless_vision"],
+            "server_protocols": {
+                s_exit_a["id"]: ["vless_xhttp", "vless_vision"],
+                s_exit_b["id"]: ["vless_xhttp"],
+            },
+        },
+    ).json()
+
+    c_a = client.post(
+        "/api/cascades",
+        json={
+            "name": "Bridge → Exit A",
+            "entry_server_id": s_bridge["id"],
+            "exit_server_id": s_exit_a["id"],
+            "routing_mode": "all_except_ru",
+            "publish_in_subscription": True,
+            "subscription_label": "Exit A · Каскад",
+            "entry_failover_enabled": True,
+        },
+    ).json()
+    c_b = client.post(
+        "/api/cascades",
+        json={
+            "name": "Bridge → Exit B",
+            "entry_server_id": s_bridge["id"],
+            "exit_server_id": s_exit_b["id"],
+            "routing_mode": "all_except_ru",
+            "publish_in_subscription": True,
+            "subscription_label": "Exit B · Каскад",
+            "entry_failover_enabled": True,
+        },
+    ).json()
+
+    cascades_repo = CascadeRepository(db)
+    cascades_repo.set_status(c_a["id"], "active")
+    cascades_repo.set_status(c_b["id"], "active")
+
+    listed = {c["id"]: c for c in client.get("/api/cascades").json()}
+    assert listed[c_a["id"]]["status"] == "active"
+    assert listed[c_b["id"]]["status"] == "active"
+
+    clients_repo = ClientRepository(db)
+    bridge_payload = build_agent_clients_payload(clients_repo, server_id=s_bridge["id"])
+    assert len(bridge_payload) == 1
+    assert "vless_xhttp" in bridge_payload[0]["enabled_protocols"]
+
+    exp = client.get(f"/api/clients/{user['id']}/export?server_id={s_exit_b['id']}")
+    assert exp.status_code == 200, exp.text
+    bundle = exp.json()
+    uris = bundle["uris"]
+    decoded_labels = [unquote(u.split("#", 1)[1]) for u in uris]
+    assert any("bridge.example.org:443" in u and f"path=%2Fxh-{c_a['id']}" in u for u in uris)
+    assert any("bridge.example.org:443" in u and f"path=%2Fxh-{c_b['id']}" in u for u in uris)
+    assert any("Exit A · Каскад" in lbl for lbl in decoded_labels)
+    assert any("Exit B · Каскад" in lbl for lbl in decoded_labels)
+    assert not any("bridge.example.org:443" in u and "path=%2Fxhttp" in u for u in uris)
+
+    prev_a = json.loads(client.get(f"/api/cascades/{c_a['id']}/preview").json()["entry_xray_config_json"])
+    assert any(
+        r.get("outboundTag") == "direct" and "geosite:yandex" in r.get("domain", [])
+        for r in prev_a["routing"]["rules"]
+    )
+
+    upd_u = client.patch(
+        f"/api/clients/{user['id']}",
+        json={
+            "server_protocols": {
+                s_exit_a["id"]: ["vless_xhttp", "vless_vision"],
+                s_exit_b["id"]: ["vless_xhttp"],
+                f"cascade:{c_a['id']}": ["vless_xhttp"],
+                f"cascade:{c_b['id']}": [],
+            }
+        },
+    )
+    assert upd_u.status_code == 200, upd_u.text
+    exp_partial = client.get(f"/api/clients/{user['id']}/export?server_id={s_exit_b['id']}").json()
+    assert any(f"path=%2Fxh-{c_a['id']}" in u for u in exp_partial["uris"])
+    assert not any(f"path=%2Fxh-{c_b['id']}" in u for u in exp_partial["uris"])
+
+    client.patch(
+        f"/api/clients/{user['id']}",
+        json={
+            "server_protocols": {
+                s_exit_a["id"]: ["vless_xhttp", "vless_vision"],
+                s_exit_b["id"]: ["vless_xhttp"],
+                f"cascade:{c_a['id']}": ["vless_xhttp"],
+                f"cascade:{c_b['id']}": ["vless_xhttp"],
+            }
+        },
+    )
+
+    mihomo_doc = yaml.safe_load(bundle["mihomo_yaml"])
+    groups = {g["name"]: g for g in mihomo_doc["proxy-groups"]}
+    assert "FAILOVER (Авто-резерв)" in groups
+    fb = groups["FAILOVER (Авто-резерв)"]
+    assert fb["type"] == "fallback"
+    assert "Каскад" in fb["proxies"][0]
+
+    f_on = client.post(f"/api/cascades/{c_a['id']}/failover", json={"active": True})
+    assert f_on.status_code == 200, f_on.text
+    assert f_on.json()["cascade"]["entry_failover_active"] is True
+
+    exp_fb = client.get(f"/api/clients/{user['id']}/export?server_id={s_exit_b['id']}").json()
+    assert not any(f"path=%2Fxh-{c_a['id']}" in u for u in exp_fb["uris"])
+    assert any("exit-a.example.org:443" in u and "Резерв" in unquote(u.split("#", 1)[1]) for u in exp_fb["uris"])
+
+    f_off = client.post(f"/api/cascades/{c_a['id']}/failover", json={"active": False})
+    assert f_off.status_code == 200
+    assert f_off.json()["cascade"]["entry_failover_active"] is False
+
+    republish_calls = 0
+    probe_state = {"ok": False}
+
+    async def fake_probe(host: str, port: int, timeout: float) -> bool:
+        return probe_state["ok"]
+
+    async def fake_republish() -> tuple[int, int]:
+        nonlocal republish_calls
+        republish_calls += 1
+        return 1, 1
+
+    wd = WatchdogService(
+        servers_repo=ServerRepository(db),
+        settings_repo=settings_repo,
+        tunnels=app.state.tunnels,
+        proxy=app.state.proxy,
+        cascades_repo=cascades_repo,
+        on_cascade_failover_change=fake_republish,
+        probe_tcp_fn=fake_probe,
+    )
+    asyncio.run(wd.check_cascade_entry_failover())
+    asyncio.run(wd.check_cascade_entry_failover())
+    assert cascades_repo.get_cascade(c_a["id"]).entry_failover_active is False
+    assert republish_calls == 0
+
+    asyncio.run(wd.check_cascade_entry_failover())
+    assert cascades_repo.get_cascade(c_a["id"]).entry_failover_active is True
+    assert cascades_repo.get_cascade(c_b["id"]).entry_failover_active is True
+    assert republish_calls == 1
+
+    probe_state["ok"] = True
+    asyncio.run(wd.check_cascade_entry_failover())
+    assert cascades_repo.get_cascade(c_a["id"]).entry_failover_active is True
+    assert republish_calls == 1
+
+    asyncio.run(wd.check_cascade_entry_failover())
+    assert cascades_repo.get_cascade(c_a["id"]).entry_failover_active is False
+    assert cascades_repo.get_cascade(c_b["id"]).entry_failover_active is False
+    assert republish_calls == 2
