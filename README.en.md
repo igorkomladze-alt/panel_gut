@@ -2,9 +2,18 @@
 
 [Русский](README.md)
 
-A panel for your own VPS: SSH, monitoring, backups and client access. Available only from this computer. MIT license.
+A local control panel for your own VPS fleet: SSH tunnels, live telemetry, client access and multi-subscriptions, cascades with auto-failover, split-tunneling, and backups. The panel runs locally and never exposes an admin interface to the public internet. MIT license.
 
-![Overview](docs/screens/overview.png)
+![Fleet overview](docs/screens/overview.png)
+
+## Features
+
+- **No public admin surface:** the backend listens only on `127.0.0.1`, and each VPS agent binds strictly to `127.0.0.1:7777` over an SSH tunnel (or a Unix socket when the panel and agent share a VPS).
+- **Fleet overview & node inspector:** real-time SSE telemetry across all nodes, service status, latency sparklines, and a slide-over inspector drawer for quick restarts and metrics.
+- **Protocols & stealth:** VLESS (REALITY TCP Vision & XHTTP), Hysteria2, AmneziaWG, self-steal, decoy websites, TCP BBR, and automated Let's Encrypt TLS.
+- **Clients & multi-subscriptions:** shared client directory, unified subscription domain, selective per-client server/cascade access, expiry and traffic quotas, and a self-contained HTML subscription page with QR codes and app guides.
+- **Cascades & auto-failover:** multiple isolated cascade chains on a single entry node over VLESS REALITY Vision, category routing, and automatic failover when an entry or exit node degrades.
+- **Operations:** split-tunneling rules for Happ and Keenetic XKeen, `/opt/vpspanel/data` backups, fleet diagnostics, background Watchdog alerts, and an optional Telegram bot.
 
 ## Quick start
 
@@ -95,10 +104,25 @@ Remove from Linux. The default, including Enter, keeps the data.
 <details>
 <summary>More screens</summary>
 
+#### Node inspector
+![Node inspector](docs/screens/inspector.png)
+
+#### Clients & multi-subscriptions
+![Clients and access](docs/screens/accesses.png)
+
+#### Subscription web page
+![Subscription web page](docs/screens/subpage.png)
+
+#### Cascades (multi-hop chains)
+![Cascades](docs/screens/cascade.png)
+
+#### Split-tunneling & Keenetic XKeen
 ![Routing](docs/screens/routing.png)
 
-![Tools and backups](docs/screens/tools.png)
-
+#### Fleet diagnostics
 ![Diagnostics](docs/screens/diagnostics.png)
+
+#### Tools & backups
+![Tools and backups](docs/screens/tools.png)
 
 </details>
