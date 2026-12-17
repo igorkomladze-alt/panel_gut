@@ -7,5 +7,6 @@ export { EmptyState, type EmptyStateProps } from "./EmptyState";
 export { MetricBar, metricTone, type MetricBarProps } from "./MetricBar";
 export { PageHeader, type PageHeaderProps } from "./PageHeader";
 export { Skeleton, type SkeletonProps } from "./Skeleton";
+export { Sparkline, type SparklineProps } from "./Sparkline";
 export { ToastProvider, useToast, type ToastTone } from "./Toast";
 export { useDialogA11y } from "./useDialogA11y";

@@ -489,8 +489,14 @@ class XrayDriver(ServiceDriver):
                 "services": ["StatsService"],
             }
         if routing_rules or merged_balancers:
+            # On cascade bridge nodes, IPIfNonMatch forces a synchronous local DNS
+            # lookup for every foreign domain before routing to the exit VPS.
+            # Using AsIs eliminates that DNS stall while geoip:ru still matches direct-IP flows.
+            has_active_cascade = bool(active_isolated_cascades) or (
+                cascade.enabled and bool(cascade.outbounds)
+            )
             routing_block: dict[str, Any] = {
-                "domainStrategy": "IPIfNonMatch",
+                "domainStrategy": "AsIs" if has_active_cascade else "IPIfNonMatch",
                 "rules": routing_rules,
             }
             if merged_balancers:

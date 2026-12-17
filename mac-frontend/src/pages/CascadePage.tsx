@@ -463,7 +463,7 @@ export function CascadePage({ servers, onOpenAddServer }: CascadePageProps) {
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <GitBranch className="h-4 w-4 text-indigo-500" />
+            <GitBranch className="h-4 w-4 text-[var(--accent)]" />
             <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
               {editingId ? "Редактирование цепочки" : "Конструктор цепочки"}
             </h2>
@@ -815,7 +815,7 @@ export function CascadePage({ servers, onOpenAddServer }: CascadePageProps) {
                       onClick={() => toggleCategory(cat.id)}
                       className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
                         checked
-                          ? "border-indigo-500/50 bg-indigo-500/15 text-indigo-700 dark:text-indigo-300"
+                          ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
                           : "border-zinc-200 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-800"
                       }`}
                     >

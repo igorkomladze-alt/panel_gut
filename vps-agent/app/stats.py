@@ -25,35 +25,46 @@ class ClientLiveStat(BaseModel):
     last_seen_at: str | None = None
 
 
-def parse_xray_stats_json(raw: str) -> dict[str, tuple[int, int]]:
-    """Parse `xray api statsquery --pattern user>>>` JSON into {client_name: (up, down)}."""
+def parse_xray_stats_full(raw: str) -> tuple[dict[str, tuple[int, int]], dict[str, int]]:
+    """Parse `xray api statsquery --pattern user>>>` JSON into (traffic_deltas, online_counts)."""
     if not raw.strip():
-        return {}
+        return {}, {}
     try:
         payload = json.loads(raw)
     except json.JSONDecodeError:
-        return {}
+        return {}, {}
 
-    result: dict[str, list[int]] = {}
+    traffic: dict[str, list[int]] = {}
+    online: dict[str, int] = {}
     for item in payload.get("stat", []) or []:
         name = str(item.get("name", ""))
         value = int(item.get("value", 0) or 0)
         parts = name.split(">>>")
-        if len(parts) != 4 or parts[0] != "user" or parts[2] != "traffic":
-            continue
-        email = parts[1]
-        client_name = email.split("@", 1)[0]
-        direction = parts[3]
-        pair = result.setdefault(client_name, [0, 0])
-        if direction == "uplink":
-            pair[0] += value
-        elif direction == "downlink":
-            pair[1] += value
+        if len(parts) == 4 and parts[0] == "user" and parts[2] == "traffic":
+            client_name = parts[1].split("@", 1)[0]
+            direction = parts[3]
+            pair = traffic.setdefault(client_name, [0, 0])
+            if direction == "uplink":
+                pair[0] += value
+            elif direction == "downlink":
+                pair[1] += value
+        elif len(parts) == 3 and parts[0] == "user" and parts[2] == "online":
+            client_name = parts[1].split("@", 1)[0]
+            if value > 0:
+                online[client_name] = max(online.get(client_name, 0), value)
 
-    return {k: (v[0], v[1]) for k, v in result.items()}
+    return {k: (v[0], v[1]) for k, v in traffic.items()}, online
 
 
-def _query_xray_deltas(docker: DockerController, stats_port: int) -> dict[str, tuple[int, int]]:
+def parse_xray_stats_json(raw: str) -> dict[str, tuple[int, int]]:
+    """Parse `xray api statsquery --pattern user>>>` JSON into {client_name: (up, down)}."""
+    traffic, _ = parse_xray_stats_full(raw)
+    return traffic
+
+
+def _query_xray_stats(
+    docker: DockerController, stats_port: int
+) -> tuple[dict[str, tuple[int, int]], dict[str, int]]:
     res = docker._run(
         [
             "exec",
@@ -69,31 +80,8 @@ def _query_xray_deltas(docker: DockerController, stats_port: int) -> dict[str, t
         timeout=8,
     )
     if res.returncode != 0:
-        return {}
-    return parse_xray_stats_json(res.stdout)
-
-
-def _query_xray_online(docker: DockerController, stats_port: int, client_name: str) -> int:
-    res = docker._run(
-        [
-            "exec",
-            "vpspanel-xray",
-            "xray",
-            "api",
-            "statsonline",
-            f"--server=127.0.0.1:{stats_port}",
-            "--email",
-            f"{client_name}@vpspanel.local",
-        ],
-        timeout=4,
-    )
-    if res.returncode != 0 or not res.stdout.strip():
-        return 0
-    try:
-        data = json.loads(res.stdout)
-        return int((data.get("stat") or {}).get("value", 0) or 0)
-    except (json.JSONDecodeError, AttributeError, ValueError):
-        return 0
+        return {}, {}
+    return parse_xray_stats_full(res.stdout)
 
 
 def _http_json(url: str, secret: str, timeout: float = 2.0) -> dict[str, Any]:
@@ -174,8 +162,9 @@ def collect_and_accumulate_stats(
     now_iso = now_dt.isoformat()
     now_ts = int(now_dt.timestamp())
     xray_deltas: dict[str, tuple[int, int]] = {}
+    xray_online: dict[str, int] = {}
     if state.stack.xray.enabled and state.stack.xray.enable_stats_api and docker.is_available():
-        xray_deltas = _query_xray_deltas(docker, state.stack.xray.stats_api_port)
+        xray_deltas, xray_online = _query_xray_stats(docker, state.stack.xray.stats_api_port)
 
     hy2_deltas: dict[str, tuple[int, int]] = {}
     hy2_online: dict[str, int] = {}
@@ -228,9 +217,10 @@ def collect_and_accumulate_stats(
             client.last_seen_at = now_iso
             changed = True
 
-        conns = hy2_online.get(client.name, 0) + awg_conns
-        if state.stack.xray.enabled and state.stack.xray.enable_stats_api and docker.is_available():
-            conns += _query_xray_online(docker, state.stack.xray.stats_api_port, client.name)
+        xray_conns = xray_online.get(client.name, 0)
+        if xray_conns == 0 and (x_up > 0 or x_down > 0):
+            xray_conns = 1
+        conns = hy2_online.get(client.name, 0) + awg_conns + xray_conns
 
         is_online = conns > 0 or d_up > 0 or d_down > 0
         if is_online and client.last_seen_at != now_iso:

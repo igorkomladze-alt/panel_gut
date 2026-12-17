@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import { AlertTriangle, CheckCircle2, Info, X, XCircle } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
 
 export type ToastTone = "ok" | "err" | "warn" | "info";
 
@@ -28,7 +29,10 @@ const ToastContext = createContext<ToastContextValue | null>(null);
 
 let nextToastId = 1;
 
-const TONE_STYLE: Record<ToastTone, { border: string; iconColor: string; Icon: typeof Info }> = {
+const TONE_STYLE: Record<
+  ToastTone,
+  { border: string; iconColor: string; Icon: typeof Info }
+> = {
   ok: {
     border: "border-[var(--ok-border)]",
     iconColor: "text-[var(--ok)]",
@@ -87,26 +91,33 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         aria-live="polite"
         className="pointer-events-none fixed right-5 bottom-5 z-50 flex w-full max-w-sm flex-col gap-2"
       >
-        {toasts.map((t) => {
-          const { border, iconColor, Icon } = TONE_STYLE[t.tone];
-          return (
-            <div
-              key={t.id}
-              className={`pointer-events-auto flex items-start gap-2.5 rounded-[var(--radius-md)] border bg-[var(--surface-elevated)] px-3.5 py-3 text-[13px] text-[var(--text)] shadow-[var(--shadow-popover)] ${border}`}
-            >
-              <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${iconColor}`} />
-              <p className="min-w-0 flex-1 leading-snug">{t.message}</p>
-              <button
-                type="button"
-                aria-label="Закрыть уведомление"
-                onClick={() => dismiss(t.id)}
-                className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+        <AnimatePresence initial={false}>
+          {toasts.map((t) => {
+            const { border, iconColor, Icon } = TONE_STYLE[t.tone];
+            return (
+              <motion.div
+                key={t.id}
+                layout
+                initial={{ opacity: 0, y: 14, scale: 0.96 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 8, scale: 0.96 }}
+                transition={{ type: "spring", stiffness: 460, damping: 34 }}
+                className={`gut-glass-elevated pointer-events-auto flex items-start gap-2.5 rounded-[var(--radius-md)] border px-3.5 py-3 text-[13px] text-[var(--text)] ${border}`}
               >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          );
-        })}
+                <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${iconColor}`} />
+                <p className="min-w-0 flex-1 leading-snug">{t.message}</p>
+                <button
+                  type="button"
+                  aria-label="Закрыть уведомление"
+                  onClick={() => dismiss(t.id)}
+                  className="rounded p-0.5 text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </motion.div>
+            );
+          })}
+        </AnimatePresence>
       </div>
     </ToastContext.Provider>
   );

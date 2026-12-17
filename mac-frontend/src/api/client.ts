@@ -84,10 +84,14 @@ export const api = {
     ),
 
   listServers: () => apiFetch<ServerItem[]>("/api/servers"),
-  getFleetHealth: (forceSecurity = false) =>
-    apiFetch<FleetHealthReport>(
-      `/api/fleet/health${forceSecurity ? "?force_security=true" : ""}`
-    ),
+  getFleetHealth: (forceSecurity = false, fresh = false) => {
+    const params = new URLSearchParams();
+    if (forceSecurity) params.set("force_security", "true");
+    if (fresh) params.set("fresh", "true");
+    const qs = params.toString();
+    return apiFetch<FleetHealthReport>(`/api/fleet/health${qs ? `?${qs}` : ""}`);
+  },
+  getFleetStreamUrl: () => "/api/fleet/stream",
   getWatchdogStatus: () => apiFetch<WatchdogStatus>("/api/watchdog/status"),
   updateWatchdogSettings: (payload: {
     auto_connect_on_startup?: boolean;
@@ -168,8 +172,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ mode, delete_backups: deleteBackups }),
     }),
-  getSubscriptionSettings: () =>
-    apiFetch<SubscriptionSettings>("/api/settings/subscription"),
+  getSubscriptionSettings: (includeCertificates = true) =>
+    apiFetch<SubscriptionSettings>(
+      `/api/settings/subscription${includeCertificates ? "" : "?include_certificates=false"}`
+    ),
   updateSubscriptionSettings: (
     unified_domain: string,
     decoy?: UnifiedDecoyPayload,
@@ -305,6 +311,24 @@ export const api = {
   updateClient: (id: string, payload: Record<string, unknown>) =>
     apiFetch<ClientRecord>(`/api/clients/${id}`, {
       method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  bulkUpdateClientAccess: (payload: {
+    target_type: "server" | "cascade";
+    target_id: string;
+    action: "enable" | "disable";
+    scope: "all" | "selected";
+    client_ids?: string[];
+  }) =>
+    apiFetch<{
+      ok: boolean;
+      affected_clients: number;
+      total_clients: number;
+      multi_server_ids?: string[] | null;
+      cascade?: CascadeItem | null;
+      sync: SyncAllResult;
+    }>("/api/clients/bulk-access", {
+      method: "POST",
       body: JSON.stringify(payload),
     }),
   renewClient: (id: string, payload: ClientRenewPayload) =>

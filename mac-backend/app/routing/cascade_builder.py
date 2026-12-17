@@ -19,7 +19,7 @@ class LiveExitSpec:
     reality_sni: str
     utls_fingerprint: str = "firefox"
     port: int = 443
-    transport: str = "xhttp"
+    transport: str = "tcp"
     xhttp_path: str = "/xhttp"
     xhttp_mode: str = "auto"
     xhttp_padding_bytes: str = "100-1000"
@@ -37,7 +37,7 @@ def _build_vless_reality_outbound(tag: str, spec: LiveExitSpec) -> dict[str, Any
             "extra": {
                 "xPaddingBytes": spec.xhttp_padding_bytes or "100-1000",
                 "xmux": {
-                    "maxConnections": "2-3",
+                    "maxConnections": "12-24",
                     "cMaxReuseTimes": "64-128",
                     "hMaxRequestTimes": "600-900",
                     "hMaxReusableSecs": "1800-3000",
@@ -117,6 +117,10 @@ def _build_vless_reality_outbound(tag: str, spec: LiveExitSpec) -> dict[str, Any
                 "publicKey": spec.reality_public_key,
                 "shortId": spec.reality_short_id,
                 "spiderX": "/",
+            },
+            "sockopt": {
+                "tcpNoDelay": True,
+                "tcpKeepAliveInterval": 30,
             },
         },
     }
@@ -236,6 +240,18 @@ def build_live_cascade_payload(
         ru_direct_domains: list[str] = [
             "geosite:category-ru",
             "geosite:yandex",
+            "geosite:mailru",
+            "geosite:vk",
+            "geosite:ozon",
+            "geosite:wildberries",
+            "geosite:avito",
+            "domain:gosuslugi.ru",
+            "domain:nalog.ru",
+            "domain:sberbank.ru",
+            "domain:tbank.ru",
+            "domain:tinkoff.ru",
+            "domain:vtb.ru",
+            "domain:alfabank.ru",
             "domain:yandex.net",
             "domain:yandex.com",
             "domain:yastatic.net",
@@ -339,7 +355,7 @@ def render_cascade_entry_config(
         },
         "outbounds": [*live["outbounds"], {"tag": "direct", "protocol": "freedom"}],
         "routing": {
-            "domainStrategy": "IPIfNonMatch",
+            "domainStrategy": "AsIs",
             "rules": [
                 {"type": "field", "ip": ["geoip:private"], "outboundTag": "direct"},
                 *live["routing_rules"],

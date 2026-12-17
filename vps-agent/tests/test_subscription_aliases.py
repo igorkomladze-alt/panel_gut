@@ -73,3 +73,45 @@ def test_subscription_page_html_is_self_contained() -> None:
     assert "fonts.googleapis.com" not in html
     assert "unpkg.com" not in html
     assert "cdn.jsdelivr.net" not in html
+
+
+def test_publish_subscriptions_batch_writes_all_items(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+    from app.config import AgentSettings
+    from app.main import create_agent_app
+
+    cfg = AgentSettings(
+        data_dir=tmp_path / "data",
+        host_data_dir=tmp_path / "data",
+        docker_binary="nonexistent-docker-for-unit-test",
+        api_token="batch-tok",
+    )
+    app = create_agent_app(cfg)
+    tc = TestClient(app)
+    tc.headers.update({"X-Agent-Token": "batch-tok"})
+
+    items = [
+        {
+            "sub_token": f"BatchToken000{i}",
+            "base64_payload": "dmxlc3M6Ly90ZXN0",
+            "profile_title": f"User {i}",
+            "max_devices": 5,
+            "reload_nginx": False,
+        }
+        for i in range(1, 4)
+    ]
+    res = tc.post(
+        "/api/subscriptions/publish-batch",
+        json={"items": items, "reload_nginx": False},
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["expected"] == 3
+    assert body["written"] == 3
+    assert body["applied"] == 3
+    assert body["errors"] == []
+    for i in range(1, 4):
+        assert (tmp_path / "data" / "gateway" / "subs" / f"BatchToken000{i}").is_file()
+        assert (
+            tmp_path / "data" / "gateway" / "subs" / "nginx_snippets" / f"BatchToken000{i}.conf"
+        ).is_file()

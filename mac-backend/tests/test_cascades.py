@@ -359,3 +359,116 @@ def test_multi_cascade_subscription_export_and_entry_failover(tmp_path: Path) ->
     assert cascades_repo.get_cascade(c_a["id"]).entry_failover_active is False
     assert cascades_repo.get_cascade(c_b["id"]).entry_failover_active is False
     assert republish_calls == 2
+
+
+def test_bulk_access_selective_and_all_for_servers_and_cascades(tmp_path: Path) -> None:
+    cfg = Settings(db_path=tmp_path / "bulk_access.db", stats_poll_interval_seconds=0)
+    app = create_app(cfg)
+    client = TestClient(app, base_url="http://127.0.0.1:8797")
+
+    s_entry = client.post(
+        "/api/servers",
+        json={"name": "Entry", "ssh_alias": "entry-b", "host": "203.0.113.10", "domain": "entry.example.org"},
+    ).json()
+    s_nl = client.post(
+        "/api/servers",
+        json={"name": "NL", "ssh_alias": "nl-b", "host": "198.51.100.10", "domain": "nl.example.org"},
+    ).json()
+    s_fi = client.post(
+        "/api/servers",
+        json={"name": "FI", "ssh_alias": "fi-b", "host": "198.51.100.20", "domain": "fi.example.org"},
+    ).json()
+
+    u1 = client.post("/api/clients", json={"name": "alice"}).json()
+    u2 = client.post("/api/clients", json={"name": "bob"}).json()
+
+    casc = client.post(
+        "/api/cascades",
+        json={
+            "name": "Entry -> NL",
+            "entry_server_id": s_entry["id"],
+            "exit_server_id": s_nl["id"],
+            "publish_in_subscription": True,
+            "subscription_label": "NL · Каскад",
+        },
+    ).json()
+
+    # 1. Selectively disable FI for alice only -> bob keeps FI, FI stays enabled globally
+    r1 = client.post(
+        "/api/clients/bulk-access",
+        json={
+            "target_type": "server",
+            "target_id": s_fi["id"],
+            "action": "disable",
+            "scope": "selected",
+            "client_ids": [u1["id"]],
+        },
+    )
+    assert r1.status_code == 200, r1.text
+    assert r1.json()["affected_clients"] == 1
+    alice_1 = client.get(f"/api/clients/{u1['id']}").json()
+    bob_1 = client.get(f"/api/clients/{u2['id']}").json()
+    assert alice_1["server_protocols"][s_fi["id"]] == []
+    assert len(alice_1["server_protocols"][s_nl["id"]]) > 0
+    assert bob_1["server_protocols"] == {}
+
+    # 2. Disable FI for ALL -> removed from multi_server_ids
+    r2 = client.post(
+        "/api/clients/bulk-access",
+        json={
+            "target_type": "server",
+            "target_id": s_fi["id"],
+            "action": "disable",
+            "scope": "all",
+        },
+    )
+    assert r2.status_code == 200, r2.text
+    assert s_fi["id"] not in (r2.json()["multi_server_ids"] or [])
+
+    # 3. Selectively enable FI for bob only -> FI back in multi_server_ids, bob enabled, alice stays off
+    r3 = client.post(
+        "/api/clients/bulk-access",
+        json={
+            "target_type": "server",
+            "target_id": s_fi["id"],
+            "action": "enable",
+            "scope": "selected",
+            "client_ids": [u2["id"]],
+        },
+    )
+    assert r3.status_code == 200, r3.text
+    assert s_fi["id"] in (r3.json()["multi_server_ids"] or [])
+    alice_3 = client.get(f"/api/clients/{u1['id']}").json()
+    bob_3 = client.get(f"/api/clients/{u2['id']}").json()
+    assert alice_3["server_protocols"][s_fi["id"]] == []
+    assert len(bob_3["server_protocols"].get(s_fi["id"], []) or bob_3["enabled_protocols"]) > 0
+
+    # 4. Selectively disable cascade for alice only -> cascade stays published, alice has cascade:id = []
+    r4 = client.post(
+        "/api/clients/bulk-access",
+        json={
+            "target_type": "cascade",
+            "target_id": casc["id"],
+            "action": "disable",
+            "scope": "selected",
+            "client_ids": [u1["id"]],
+        },
+    )
+    assert r4.status_code == 200, r4.text
+    assert r4.json()["cascade"]["publish_in_subscription"] is True
+    alice_4 = client.get(f"/api/clients/{u1['id']}").json()
+    assert alice_4["server_protocols"][f"cascade:{casc['id']}"] == []
+
+    # 5. Enable cascade for ALL -> alice gets vless_xhttp on cascade:id
+    r5 = client.post(
+        "/api/clients/bulk-access",
+        json={
+            "target_type": "cascade",
+            "target_id": casc["id"],
+            "action": "enable",
+            "scope": "all",
+        },
+    )
+    assert r5.status_code == 200, r5.text
+    alice_5 = client.get(f"/api/clients/{u1['id']}").json()
+    assert alice_5["server_protocols"][f"cascade:{casc['id']}"] == ["vless_xhttp"]

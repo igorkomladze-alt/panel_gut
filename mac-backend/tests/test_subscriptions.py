@@ -161,7 +161,31 @@ def test_cascade_bridge_uses_xhttp_and_firefox() -> None:
         },
     )
     ob = payload["outbounds"][0]
-    assert ob["streamSettings"]["network"] == "xhttp"
-    assert ob["streamSettings"]["security"] == "tls"
-    assert ob["streamSettings"]["tlsSettings"]["fingerprint"] == "firefox"
-    assert ob["streamSettings"]["xhttpSettings"]["path"] == "/api/v2/sync-1234"
+    assert ob["streamSettings"]["network"] == "tcp"
+    assert ob["streamSettings"]["security"] == "reality"
+    assert ob["streamSettings"]["realitySettings"]["fingerprint"] == "firefox"
+    assert ob["settings"]["vnext"][0]["users"][0]["flow"] == "xtls-rprx-vision"
+
+    # Explicit xhttp fallback keeps firefox fingerprint and expanded xmux pool
+    payload_xhttp = build_live_cascade_payload(
+        cascade,
+        {
+            "eu1": LiveExitSpec(
+                server_id="eu1",
+                server_name="EU",
+                host="eu.example.org",
+                vless_uuid="11111111-2222-3333-4444-555555555555",
+                reality_public_key="PUB",
+                reality_short_id="abcd1234",
+                reality_sni="eu.example.org",
+                self_steal_active=True,
+                transport="xhttp",
+                xhttp_path="/api/v2/sync-1234",
+            )
+        },
+    )
+    ob_x = payload_xhttp["outbounds"][0]
+    assert ob_x["streamSettings"]["network"] == "xhttp"
+    assert ob_x["streamSettings"]["security"] == "tls"
+    assert ob_x["streamSettings"]["tlsSettings"]["fingerprint"] == "firefox"
+    assert ob_x["streamSettings"]["xhttpSettings"]["path"] == "/api/v2/sync-1234"

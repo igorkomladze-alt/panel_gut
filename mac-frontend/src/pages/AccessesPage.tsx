@@ -199,6 +199,16 @@ export function AccessesPage({ server }: AccessesPageProps) {
   const [savingMultiSelection, setSavingMultiSelection] = useState(false);
   const [multiSelectionNotice, setMultiSelectionNotice] = useState<string | null>(null);
   const multiNoticeTimerRef = useRef<number | null>(null);
+  const [bulkAccessModal, setBulkAccessModal] = useState<{
+    targetType: "server" | "cascade";
+    targetId: string;
+    targetLabel: string;
+    targetSubtitle?: string;
+    action: "enable" | "disable";
+  } | null>(null);
+  const [bulkScope, setBulkScope] = useState<"all" | "selected">("all");
+  const [bulkSelectedIds, setBulkSelectedIds] = useState<string[]>([]);
+  const [bulkSearch, setBulkSearch] = useState("");
   const [domainPanelOpen, setDomainPanelOpen] = useState(false);
   const [savingSubDomain, setSavingSubDomain] = useState(false);
   // Decoy site for the unified domain: none | repeat from a server | add new (like on a server)
@@ -601,75 +611,112 @@ export function AccessesPage({ server }: AccessesPageProps) {
     }, 5500);
   };
 
-  const handleToggleMultiServer = async (srvItem: ServerItem) => {
-    const prevIds = multiServerIds;
-    const base = multiServerIds ?? allServers.map((s) => s.id);
-    const wasChecked = base.includes(srvItem.id);
-    const nextIds = wasChecked
-      ? base.filter((id) => id !== srvItem.id)
-      : [...base, srvItem.id];
-    setMultiServerIds(nextIds);
-    setSavingMultiSelection(true);
-    try {
-      const res = await api.updateSubscriptionSettings(
-        unifiedSubDomain,
-        undefined,
-        { tls_email: tlsEmail, issue_certificate: false },
-        nextIds
+  const clientHasTargetEnabled = (
+    c: ClientRecord,
+    targetType: "server" | "cascade",
+    targetId: string
+  ): boolean => {
+    if (targetType === "cascade") {
+      return getClientCascadeProtocols(c, targetId).includes("vless_xhttp");
+    }
+    const srvMap = c.server_protocols ?? {};
+    const hasCustomServers = allServers.some((s) =>
+      Object.prototype.hasOwnProperty.call(srvMap, s.id)
+    );
+    if (hasCustomServers) {
+      return (srvMap[targetId] ?? []).length > 0;
+    }
+    return (c.enabled_protocols ?? DEFAULT_PROTOCOLS).length > 0;
+  };
+
+  const openBulkAccessModal = (params: {
+    targetType: "server" | "cascade";
+    targetId: string;
+    targetLabel: string;
+    targetSubtitle?: string;
+    action: "enable" | "disable";
+  }) => {
+    setBulkAccessModal(params);
+    setBulkScope("all");
+    setBulkSearch("");
+    if (params.action === "disable") {
+      setBulkSelectedIds(
+        clients
+          .filter((c) =>
+            clientHasTargetEnabled(c, params.targetType, params.targetId)
+          )
+          .map((c) => c.id)
       );
-      setMultiServerIds(
-        Array.isArray(res.multi_server_ids) ? res.multi_server_ids : nextIds
-      );
-      const msg = wasChecked
-        ? `«${srvItem.name}» исключён из мультиподписки · обновлено VPS: ${res.republished_servers}`
-        : `«${srvItem.name}» включён в мультиподписку · обновлено VPS: ${res.republished_servers}`;
-      showMultiNotice(msg);
-      toast.ok(msg);
-    } catch (err) {
-      setMultiServerIds(prevIds);
-      const msg =
-        err instanceof Error
-          ? err.message
-          : "Не удалось обновить состав мультиподписки";
-      toast.err(msg);
-    } finally {
-      setSavingMultiSelection(false);
+    } else {
+      setBulkSelectedIds(clients.map((c) => c.id));
     }
   };
 
-  const handleToggleCascadeInMulti = async (item: CascadeItem) => {
-    const nextPub = !item.publish_in_subscription;
+  const handleToggleMultiServer = (srvItem: ServerItem) => {
+    const base = multiServerIds ?? allServers.map((s) => s.id);
+    const wasChecked = base.includes(srvItem.id);
+    openBulkAccessModal({
+      targetType: "server",
+      targetId: srvItem.id,
+      targetLabel: srvItem.name,
+      targetSubtitle: srvItem.domain || srvItem.host || "",
+      action: wasChecked ? "disable" : "enable",
+    });
+  };
+
+  const handleToggleCascadeInMulti = (item: CascadeItem) => {
     const label =
       item.subscription_label.trim() || `${item.exit_server_name} · Каскад`;
-    setCascades((prev) =>
-      prev.map((c) =>
-        c.id === item.id ? { ...c, publish_in_subscription: nextPub } : c
-      )
-    );
+    openBulkAccessModal({
+      targetType: "cascade",
+      targetId: item.id,
+      targetLabel: label,
+      targetSubtitle: `${item.entry_server_name} → ${item.exit_server_name}`,
+      action: item.publish_in_subscription ? "disable" : "enable",
+    });
+  };
+
+  const handleApplyBulkAccess = async () => {
+    if (!bulkAccessModal) return;
+    if (bulkScope === "selected" && bulkSelectedIds.length === 0) {
+      toast.warn("Отметьте хотя бы одного пользователя.");
+      return;
+    }
     setSavingMultiSelection(true);
     try {
-      const updated = await api.updateCascade(item.id, {
-        publish_in_subscription: nextPub,
+      const res = await api.bulkUpdateClientAccess({
+        target_type: bulkAccessModal.targetType,
+        target_id: bulkAccessModal.targetId,
+        action: bulkAccessModal.action,
+        scope: bulkScope,
+        client_ids: bulkScope === "selected" ? bulkSelectedIds : [],
       });
-      setCascades((prev) =>
-        prev.map((c) => (c.id === item.id ? updated : c))
-      );
-      const msg =
-        updated.status !== "active"
-          ? `Сохранено для «${label}» (примените цепочку в разделе «Каскад», чтобы она появилась в подписке)`
-          : nextPub
-            ? `Каскад «${label}» включён в мультиподписку и опубликован`
-            : `Каскад «${label}» исключён из мультиподписки и обновлён на VPS`;
+      if (Array.isArray(res.multi_server_ids)) {
+        setMultiServerIds(res.multi_server_ids);
+      }
+      if (res.cascade) {
+        const updatedCascade = res.cascade;
+        setCascades((prev) =>
+          prev.map((c) => (c.id === updatedCascade.id ? updatedCascade : c))
+        );
+      }
+      const syncedCnt = res.sync?.synced_count ?? 0;
+      const scopeTxt =
+        bulkScope === "all"
+          ? `для всех (${res.total_clients})`
+          : `выборочно (${res.affected_clients} из ${res.total_clients})`;
+      const verb =
+        bulkAccessModal.action === "enable" ? "включён" : "исключён";
+      const msg = `«${bulkAccessModal.targetLabel}» ${verb} ${scopeTxt} · обновлено VPS: ${syncedCnt}`;
       showMultiNotice(msg);
       toast.ok(msg);
+      setBulkAccessModal(null);
+      await loadClients();
     } catch (err) {
-      setCascades((prev) =>
-        prev.map((c) => (c.id === item.id ? item : c))
-      );
       const msg =
         err instanceof Error
           ? err.message
-          : "Не удалось переключить каскад в мультиподписке";
+          : "Не удалось обновить доступ в мультиподписке";
       toast.err(msg);
     } finally {
       setSavingMultiSelection(false);
@@ -2414,6 +2461,208 @@ export function AccessesPage({ server }: AccessesPageProps) {
         }}
         onCancel={() => setConfirmSyncAll(false)}
       />
+
+      {bulkAccessModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !savingMultiSelection) {
+              setBulkAccessModal(null);
+            }
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+        >
+          <div className="flex max-h-[88vh] w-full max-w-lg flex-col rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-2xl">
+            <div className="flex items-start justify-between gap-3 border-b border-[var(--border)] px-5 py-4">
+              <div>
+                <h3 className="text-sm font-semibold text-[var(--text)]">
+                  {bulkAccessModal.action === "enable" ? "Включить" : "Исключить"}{" "}
+                  «{bulkAccessModal.targetLabel}» в мультиподписке
+                </h3>
+                {bulkAccessModal.targetSubtitle && (
+                  <p className="mt-0.5 font-mono text-xs text-[var(--text-muted)]">
+                    {bulkAccessModal.targetSubtitle}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                disabled={savingMultiSelection}
+                onClick={() => setBulkAccessModal(null)}
+                aria-label="Закрыть"
+                className="rounded-lg p-1 text-[var(--text-muted)] hover:bg-[var(--surface-hover)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-4 overflow-y-auto px-5 py-4">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setBulkScope("all")}
+                  className={`rounded-xl border px-3 py-2.5 text-left text-xs transition ${
+                    bulkScope === "all"
+                      ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--text)]"
+                      : "border-[var(--border)] bg-[var(--bg)] text-[var(--text-muted)] hover:border-[var(--border-strong)]"
+                  }`}
+                >
+                  <div className="font-semibold">
+                    Для всех ({clients.length})
+                  </div>
+                  <div className="mt-0.5 text-[11px] opacity-80">
+                    {bulkAccessModal.action === "enable"
+                      ? "Выдать всем пользователям"
+                      : "Убрать у всех пользователей"}
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBulkScope("selected")}
+                  className={`rounded-xl border px-3 py-2.5 text-left text-xs transition ${
+                    bulkScope === "selected"
+                      ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--text)]"
+                      : "border-[var(--border)] bg-[var(--bg)] text-[var(--text-muted)] hover:border-[var(--border-strong)]"
+                  }`}
+                >
+                  <div className="font-semibold">Выборочно</div>
+                  <div className="mt-0.5 text-[11px] opacity-80">
+                    Отметить галочками кому{" "}
+                    {bulkAccessModal.action === "enable"
+                      ? "включить"
+                      : "выключить"}
+                  </div>
+                </button>
+              </div>
+
+              {bulkScope === "selected" && (
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="relative flex-1">
+                      <Search className="pointer-events-none absolute top-2.5 left-2.5 h-3.5 w-3.5 text-[var(--text-muted)]" />
+                      <input
+                        value={bulkSearch}
+                        onChange={(e) => setBulkSearch(e.target.value)}
+                        placeholder="Поиск пользователя..."
+                        className="h-8 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] pr-2.5 pl-8 text-xs text-[var(--text)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                      />
+                    </div>
+                    <div className="flex items-center gap-1.5 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setBulkSelectedIds(clients.map((c) => c.id))
+                        }
+                        className="rounded border border-[var(--border)] px-2 py-1 text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
+                      >
+                        Все
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setBulkSelectedIds([])}
+                        className="rounded border border-[var(--border)] px-2 py-1 text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
+                      >
+                        Снять
+                      </button>
+                      <span className="font-mono text-[var(--text-muted)]">
+                        {bulkSelectedIds.length}/{clients.length}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="max-h-64 divide-y divide-[var(--border)] overflow-y-auto rounded-xl border border-[var(--border)] bg-[var(--bg)]">
+                    {clients
+                      .filter((c) => {
+                        const q = bulkSearch.trim().toLowerCase();
+                        if (!q) return true;
+                        return (
+                          c.name.toLowerCase().includes(q) ||
+                          (c.tg_id ?? "").toLowerCase().includes(q)
+                        );
+                      })
+                      .map((c) => {
+                        const checked = bulkSelectedIds.includes(c.id);
+                        const hasNow = clientHasTargetEnabled(
+                          c,
+                          bulkAccessModal.targetType,
+                          bulkAccessModal.targetId
+                        );
+                        return (
+                          <label
+                            key={c.id}
+                            className="flex cursor-pointer items-center justify-between gap-3 px-3 py-2 text-xs hover:bg-[var(--surface-hover)]/50"
+                          >
+                            <span className="flex min-w-0 items-center gap-2.5">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() =>
+                                  setBulkSelectedIds((prev) =>
+                                    prev.includes(c.id)
+                                      ? prev.filter((id) => id !== c.id)
+                                      : [...prev, c.id]
+                                  )
+                                }
+                                className="h-3.5 w-3.5 accent-[var(--accent)]"
+                              />
+                              <span className="truncate font-medium text-[var(--text)]">
+                                {c.name}
+                              </span>
+                              {c.tg_id && (
+                                <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                                  tg:{c.tg_id}
+                                </span>
+                              )}
+                            </span>
+                            <span
+                              className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                hasNow
+                                  ? "bg-emerald-500/12 text-emerald-600 dark:text-emerald-400"
+                                  : "bg-zinc-500/15 text-[var(--text-muted)]"
+                              }`}
+                            >
+                              {hasNow ? "сейчас вкл" : "сейчас выкл"}
+                            </span>
+                          </label>
+                        );
+                      })}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-[var(--border)] px-5 py-3.5">
+              <Button
+                variant="secondary"
+                disabled={savingMultiSelection}
+                onClick={() => setBulkAccessModal(null)}
+              >
+                Отмена
+              </Button>
+              <Button
+                variant="primary"
+                disabled={
+                  savingMultiSelection ||
+                  (bulkScope === "selected" && bulkSelectedIds.length === 0)
+                }
+                onClick={() => void handleApplyBulkAccess()}
+              >
+                {savingMultiSelection ? (
+                  <>
+                    <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                    Применяю...
+                  </>
+                ) : bulkAccessModal.action === "enable" ? (
+                  "Включить и применить"
+                ) : (
+                  "Исключить и применить"
+                )}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

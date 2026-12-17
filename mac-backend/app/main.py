@@ -7,6 +7,7 @@ import logging
 import os
 import secrets
 import shutil
+import time
 import uuid
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime
@@ -15,13 +16,13 @@ from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.bot_api import BotConfigUpdate, BotRuntimeManager, create_bot_router
 from app.config import Settings, get_settings, installed_version
-from app.fleet import FleetHealthReport, collect_fleet_health, invalidate_security_cache
+from app.fleet import FleetHealthCache, FleetHealthReport, collect_fleet_health, invalidate_security_cache
 from app.geoip import country_code_to_flag, lookup_host_geoip, prepend_country_flag
 from app.jobs import InstallJobManager, InstallJobStatus
 from app.monitor import (
@@ -72,6 +73,7 @@ from app.db import (
     SubscriptionRequest,
     TunnelStatus,
 )
+from app.db.models import ALL_CLIENT_PROTOCOLS
 from app.proxy import AgentProxyClient, AgentProxyError
 from app.routing import (
     LiveExitSpec,
@@ -234,6 +236,14 @@ class CascadeFailoverRequest(BaseModel):
     active: bool
 
 
+class BulkAccessRequest(BaseModel):
+    target_type: Literal["server", "cascade"]
+    target_id: str = Field(..., min_length=1, max_length=64)
+    action: Literal["enable", "disable"]
+    scope: Literal["all", "selected"] = "all"
+    client_ids: list[str] = Field(default_factory=list)
+
+
 class DeleteServerRequest(BaseModel):
     mode: Literal["panel_only", "clean_stack", "clean_vps"] = "panel_only"
     delete_backups: bool = False
@@ -341,6 +351,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         srv: ServerRead,
         *,
         restart_services: bool = True,
+        only_client_ids: set[str] | None = None,
+        stack_cache: dict[str, dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         local_port = tunnels.get_local_port(srv.id)
         if local_port is None:
@@ -374,8 +386,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # either way: a restart that is still pending only delays when the new credentials go live.
         published = 0
         if outcome.get("raw"):
-            published = await _publish_all_subscriptions(srv.id)
-            if applied:
+            published = await _publish_all_subscriptions(
+                srv.id,
+                stack_cache=stack_cache,
+                only_client_ids=only_client_ids,
+            )
+            if applied and only_client_ids is None:
                 with suppress(Exception):
                     await _apply_saved_unified_decoy_to_server(srv)
         raw = outcome.get("raw") if isinstance(outcome.get("raw"), dict) else {}
@@ -438,6 +454,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         clients_repo.clear_server_online(server_id)
         return st
 
+    fleet_cache = FleetHealthCache()
     watchdog = WatchdogService(
         servers_repo=repo,
         settings_repo=settings_repo,
@@ -482,6 +499,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 trimmed_caches,
             )
         poll_task: asyncio.Task[None] | None = None
+        fleet_cache_task: asyncio.Task[None] | None = None
         watchdog_task: asyncio.Task[None] | None = None
         bot_supervisor_task: asyncio.Task[None] | None = None
         if cfg.stats_poll_interval_seconds > 0:
@@ -495,13 +513,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     on_tick=_flush_remote_cleanups,
                 )
             )
+            fleet_cache_task = asyncio.create_task(
+                fleet_cache.run_loop(
+                    repo,
+                    tunnels,
+                    proxy,
+                    watchdog=watchdog,
+                    interval_seconds=15.0,
+                )
+            )
         if cfg.enable_watchdog:
             watchdog_task = asyncio.create_task(watchdog.run_loop())
         bot_supervisor_task = asyncio.create_task(bot_manager.run_supervisor_loop())
         try:
             yield
         finally:
-            for task in (poll_task, watchdog_task, bot_supervisor_task):
+            for task in (poll_task, fleet_cache_task, watchdog_task, bot_supervisor_task):
                 if task is not None:
                     task.cancel()
                     with suppress(asyncio.CancelledError):
@@ -521,6 +548,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.tunnels = tunnels
     app.state.proxy = proxy
     app.state.watchdog = watchdog
+    app.state.fleet_cache = fleet_cache
     app.state.jobs = jobs
     bg_tasks: set[asyncio.Task[Any]] = set()
 
@@ -627,15 +655,51 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/fleet/health", response_model=FleetHealthReport)
     async def get_fleet_health(
         force_security: bool = Query(default=False),
+        fresh: bool = Query(default=False),
     ) -> FleetHealthReport:
-        report = await collect_fleet_health(
+        return await fleet_cache.get_or_refresh(
             repo=repo,
             tunnels=tunnels,
             proxy=proxy,
+            watchdog=watchdog,
+            fresh=fresh,
             force_security=force_security,
         )
-        await watchdog.evaluate_health_report(report)
-        return report
+
+    @app.get("/api/fleet/stream")
+    async def stream_fleet_health(request: Request) -> StreamingResponse:
+        async def _events():
+            q = fleet_cache.subscribe()
+            try:
+                latest = fleet_cache.get_latest()
+                if latest is not None:
+                    yield f"event: fleet\ndata: {latest.model_dump_json()}\n\n"
+                else:
+                    fleet_cache.trigger_background_refresh(
+                        repo, tunnels, proxy, watchdog=watchdog
+                    )
+                while True:
+                    if await request.is_disconnected():
+                        break
+                    try:
+                        report = await asyncio.wait_for(q.get(), timeout=20.0)
+                        yield f"event: fleet\ndata: {report.model_dump_json()}\n\n"
+                    except asyncio.TimeoutError:
+                        yield ": ping\n\n"
+            except asyncio.CancelledError:
+                raise
+            finally:
+                fleet_cache.unsubscribe(q)
+
+        return StreamingResponse(
+            _events(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
 
     @app.get("/api/watchdog/status")
     async def get_watchdog_status() -> dict[str, Any]:
@@ -785,18 +849,54 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await _publish_all_subscriptions(server_id)
         return srv
 
-    async def _republish_all_connected_subscriptions() -> tuple[int, int]:
-        """Republish subscriptions on every currently connected VPS (e.g. after server removal or unified domain change)."""
-        servers_updated = 0
-        subs_published = 0
-        for other in repo.list_servers():
-            if tunnels.get_local_port(other.id) is not None:
-                try:
-                    cnt = await _publish_all_subscriptions(other.id)
-                    servers_updated += 1
-                    subs_published += cnt
-                except Exception:
-                    pass
+    async def _prefetch_stack_cache(servers: list[ServerRead]) -> dict[str, dict[str, Any]]:
+        """Fetch api/stack/config concurrently once per connected server to share across republishes."""
+        cache: dict[str, dict[str, Any]] = {}
+
+        async def _fetch_one(s: ServerRead) -> None:
+            lp = tunnels.get_local_port(s.id)
+            if lp is None:
+                return
+            try:
+                stack = await proxy.request(lp, "GET", "api/stack/config")
+                if isinstance(stack, dict):
+                    proj = _stack_cache_projection(stack)
+                    settings_repo.set_json(f"{STACK_CACHE_PREFIX}{s.id}", proj)
+                    cache[s.id] = proj
+            except AgentProxyError:
+                pass
+
+        await asyncio.gather(*(_fetch_one(s) for s in servers), return_exceptions=True)
+        return cache
+
+    async def _republish_all_connected_subscriptions(
+        *,
+        only_client_ids: set[str] | None = None,
+    ) -> tuple[int, int]:
+        """Republish subscriptions concurrently on every currently connected VPS."""
+        connected = [
+            other
+            for other in repo.list_servers()
+            if tunnels.get_local_port(other.id) is not None
+        ]
+        if not connected:
+            return 0, 0
+        shared_cache = await _prefetch_stack_cache(connected)
+
+        async def _pub_one(other: ServerRead) -> tuple[bool, int]:
+            try:
+                cnt = await _publish_all_subscriptions(
+                    other.id,
+                    stack_cache=shared_cache,
+                    only_client_ids=only_client_ids,
+                )
+                return True, cnt
+            except Exception:
+                return False, 0
+
+        results = await asyncio.gather(*(_pub_one(other) for other in connected))
+        servers_updated = sum(1 for ok, _ in results if ok)
+        subs_published = sum(cnt for ok, cnt in results if ok)
         return servers_updated, subs_published
 
     def _delete_server_local_state(
@@ -1585,8 +1685,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "skipped_offline": [row["server_name"] for row in rows if row["kind"] == "offline"],
         }
 
-    async def _unified_certificate_status() -> list[dict[str, Any]]:
+    _cert_status_cache: dict[str, Any] = {"ts": 0.0, "domain": "", "data": None}
+    _CERT_STATUS_TTL_SECONDS = 300.0
+
+    async def _unified_certificate_status(force: bool = False) -> list[dict[str, Any]]:
         domain = _get_unified_subscription_domain()
+        now = time.monotonic()
+        cached_data = _cert_status_cache.get("data")
+        if (
+            not force
+            and cached_data is not None
+            and _cert_status_cache.get("domain") == domain
+            and (now - float(_cert_status_cache.get("ts") or 0.0)) < _CERT_STATUS_TTL_SECONDS
+        ):
+            return list(cached_data)
 
         async def _one(srv: ServerRead) -> dict[str, Any]:
             if not domain:
@@ -1626,15 +1738,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "expires_in_days": res.get("expires_in_days") if isinstance(res, dict) else None,
             }
 
-        return list(await asyncio.gather(*(_one(srv) for srv in repo.list_servers())))
+        rows = list(await asyncio.gather(*(_one(srv) for srv in repo.list_servers())))
+        _cert_status_cache["ts"] = time.monotonic()
+        _cert_status_cache["domain"] = domain
+        _cert_status_cache["data"] = rows
+        return rows
 
     @app.get("/api/settings/subscription")
-    async def get_subscription_settings() -> dict[str, Any]:
+    async def get_subscription_settings(
+        fresh: bool = Query(default=False),
+        include_certificates: bool = Query(default=True),
+    ) -> dict[str, Any]:
         return {
             "unified_domain": _get_unified_subscription_domain(),
             "tls_email": _get_unified_tls_email(),
             "decoy": _public_unified_decoy(_get_unified_decoy_config()),
-            "certificates": await _unified_certificate_status(),
+            "certificates": (
+                await _unified_certificate_status(force=fresh)
+                if include_certificates
+                else []
+            ),
             "multi_server_ids": _get_multi_subscription_server_ids(),
         }
 
@@ -2060,7 +2183,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             all_nodes,
         )
 
-    async def _publish_all_subscriptions_detailed(server_id: str) -> dict[str, Any]:
+    async def _publish_all_subscriptions_detailed(
+        server_id: str,
+        *,
+        stack_cache: dict[str, dict[str, Any]] | None = None,
+        only_client_ids: set[str] | None = None,
+    ) -> dict[str, Any]:
         srv = repo.get_server(server_id)
         local_port = tunnels.get_local_port(server_id)
         if not srv or local_port is None:
@@ -2071,46 +2199,143 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "nginx_reloaded": False,
                 "errors": ["SSH-туннель не подключён"],
             }
-        active_clients = [c for c in clients_repo.list_clients() if c.status == "active"]
+        active_clients = [
+            c
+            for c in clients_repo.list_clients()
+            if c.status == "active"
+            and (only_client_ids is None or c.id in only_client_ids)
+        ]
         expected = len(active_clients)
+        if expected == 0:
+            return {
+                "expected": 0,
+                "written": 0,
+                "applied": 0,
+                "nginx_reloaded": True,
+                "errors": [],
+            }
+
+        shared_cache: dict[str, dict[str, Any]] = stack_cache if stack_cache is not None else {}
+        bodies: list[tuple[str, dict[str, Any]]] = []
+        for idx, client in enumerate(active_clients):
+            bundle = await _build_export_for_client(client, srv, stack_cache=shared_cache)
+            routing_b64 = ""
+            if bundle.happ_routing_deeplink.startswith("happ://routing/onadd/"):
+                routing_b64 = bundle.happ_routing_deeplink.split("happ://routing/onadd/", 1)[1]
+            bodies.append(
+                (
+                    client.name,
+                    {
+                        "sub_token": client.sub_token,
+                        "base64_payload": bundle.subscription_base64,
+                        "userinfo_header": bundle.subscription_userinfo_header,
+                        "profile_title": f"GutPanel · {client.name}",
+                        "routing_b64": routing_b64,
+                        "max_devices": client.max_devices,
+                        "reload_nginx": idx == expected - 1,
+                    },
+                )
+            )
+
+        if expected > 1:
+            try:
+                batch_resp = await proxy.request(
+                    local_port=local_port,
+                    method="POST",
+                    path="api/subscriptions/publish-batch",
+                    json_body={
+                        "items": [{**b, "reload_nginx": False} for _, b in bodies],
+                        "reload_nginx": True,
+                    },
+                    timeout_override=30.0,
+                )
+                if isinstance(batch_resp, dict) and "written" in batch_resp:
+                    written = int(batch_resp.get("written", 0))
+                    reloaded = bool(batch_resp.get("reloaded", True))
+                    errors = [str(e) for e in (batch_resp.get("errors") or [])]
+                    if not reloaded:
+                        err_txt = str(batch_resp.get("reload_error") or "NGINX reload failed")
+                        errors.append(f"NGINX reload: {err_txt}")
+                    applied = written if reloaded else 0
+                    return {
+                        "expected": expected,
+                        "written": written,
+                        "applied": applied,
+                        "nginx_reloaded": reloaded,
+                        "errors": errors,
+                    }
+            except AgentProxyError as exc:
+                if exc.status_code not in {404, 405, 501}:
+                    pass
+
         written = 0
         reloaded = False
         errors: list[str] = []
         last_published_body: dict[str, Any] | None = None
-        last_idx = expected - 1
-        stack_cache: dict[str, dict[str, Any]] = {}
-        for idx, client in enumerate(active_clients):
-            bundle = await _build_export_for_client(client, srv, stack_cache=stack_cache)
-            routing_b64 = ""
-            if bundle.happ_routing_deeplink.startswith("happ://routing/onadd/"):
-                routing_b64 = bundle.happ_routing_deeplink.split("happ://routing/onadd/", 1)[1]
-            body = {
-                "sub_token": client.sub_token,
-                "base64_payload": bundle.subscription_base64,
-                "userinfo_header": bundle.subscription_userinfo_header,
-                "profile_title": f"GutPanel · {client.name}",
-                "routing_b64": routing_b64,
-                "max_devices": client.max_devices,
-                "reload_nginx": idx == last_idx,
-            }
+
+        if expected == 1:
+            cname, body = bodies[0]
             try:
                 resp = await proxy.request(
                     local_port=local_port,
                     method="POST",
                     path="api/subscriptions/publish",
-                    json_body=body,
+                    json_body={**body, "reload_nginx": True},
+                    timeout_override=15.0,
+                )
+                written = 1
+                last_published_body = body
+                reloaded = bool(resp.get("reloaded", True))
+                if not reloaded:
+                    err_txt = str(resp.get("reload_error") or "NGINX reload failed")
+                    errors.append(f"NGINX reload: {err_txt}")
+            except AgentProxyError as exc:
+                errors.append(f"{cname}: HTTP {exc.status_code}")
+        else:
+            sem = asyncio.Semaphore(8)
+
+            async def _send_no_reload(cname: str, body: dict[str, Any]) -> tuple[bool, dict[str, Any], str]:
+                async with sem:
+                    try:
+                        await proxy.request(
+                            local_port=local_port,
+                            method="POST",
+                            path="api/subscriptions/publish",
+                            json_body={**body, "reload_nginx": False},
+                            timeout_override=15.0,
+                        )
+                        return True, body, ""
+                    except AgentProxyError as exc:
+                        return False, body, f"{cname}: HTTP {exc.status_code}"
+
+            head_results = await asyncio.gather(
+                *(_send_no_reload(cname, body) for cname, body in bodies[:-1])
+            )
+            for ok, body, err in head_results:
+                if ok:
+                    written += 1
+                    last_published_body = body
+                elif err:
+                    errors.append(err)
+
+            last_name, last_body = bodies[-1]
+            try:
+                resp = await proxy.request(
+                    local_port=local_port,
+                    method="POST",
+                    path="api/subscriptions/publish",
+                    json_body={**last_body, "reload_nginx": True},
                     timeout_override=15.0,
                 )
                 written += 1
-                last_published_body = body
-                if idx == last_idx:
-                    reloaded = bool(resp.get("reloaded", True))
-                    if not reloaded:
-                        err_txt = str(resp.get("reload_error") or "NGINX reload failed")
-                        errors.append(f"NGINX reload: {err_txt}")
+                last_published_body = last_body
+                reloaded = bool(resp.get("reloaded", True))
+                if not reloaded:
+                    err_txt = str(resp.get("reload_error") or "NGINX reload failed")
+                    errors.append(f"NGINX reload: {err_txt}")
             except AgentProxyError as exc:
-                errors.append(f"{client.name}: HTTP {exc.status_code}")
-                continue
+                errors.append(f"{last_name}: HTTP {exc.status_code}")
+
         if written > 0 and not reloaded and last_published_body is not None:
             try:
                 resp = await proxy.request(
@@ -2126,17 +2351,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     errors.append(f"NGINX reload retry: {err_txt}")
             except AgentProxyError as exc:
                 errors.append(f"NGINX reload retry: HTTP {exc.status_code}")
-        applied = written if (expected == 0 or reloaded) else 0
+        applied = written if reloaded else 0
         return {
             "expected": expected,
             "written": written,
             "applied": applied,
-            "nginx_reloaded": reloaded if expected > 0 else True,
+            "nginx_reloaded": reloaded,
             "errors": errors,
         }
 
-    async def _publish_all_subscriptions(server_id: str) -> int:
-        res = await _publish_all_subscriptions_detailed(server_id)
+    async def _publish_all_subscriptions(
+        server_id: str,
+        *,
+        stack_cache: dict[str, dict[str, Any]] | None = None,
+        only_client_ids: set[str] | None = None,
+    ) -> int:
+        res = await _publish_all_subscriptions_detailed(
+            server_id,
+            stack_cache=stack_cache,
+            only_client_ids=only_client_ids,
+        )
         return int(res["applied"])
 
     @app.post("/api/servers/{server_id}/tls/issue")
@@ -2187,18 +2421,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await _publish_all_subscriptions(server_id)
         return result
 
-    async def _sync_connected_servers(restart_services: bool = True) -> dict[str, Any]:
+    async def _sync_connected_servers(
+        restart_services: bool = True,
+        *,
+        only_client_ids: set[str] | None = None,
+    ) -> dict[str, Any]:
         synced_servers: list[dict[str, Any]] = []
         skipped_offline: list[str] = []
         errors: list[dict[str, str]] = []
         warnings: list[dict[str, str]] = []
+
+        servers = repo.list_servers()
+        connected_servers = [s for s in servers if tunnels.get_local_port(s.id) is not None]
+        shared_cache = await _prefetch_stack_cache(connected_servers) if connected_servers else {}
 
         async def _sync_one(srv: ServerRead) -> dict[str, Any]:
             # Nodes are applied concurrently: each one restarts its own services, and a sequential pass
             # waits for the sum of those restarts (an access grant from the bot was outliving the bot's
             # HTTP timeout that way). One node failing must not hide the results of the others.
             try:
-                return await _sync_single_server(srv, restart_services=restart_services)
+                return await _sync_single_server(
+                    srv,
+                    restart_services=restart_services,
+                    only_client_ids=only_client_ids,
+                    stack_cache=shared_cache,
+                )
             except Exception as exc:
                 logger.exception("Синхронизация сервера %s завершилась ошибкой", srv.name)
                 return {
@@ -2209,7 +2456,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "error": f"Внутренняя ошибка синхронизации: {exc}",
                 }
 
-        servers = repo.list_servers()
         outcomes = await asyncio.gather(*(_sync_one(srv) for srv in servers))
 
         for srv, outcome in zip(servers, outcomes, strict=True):
@@ -2338,8 +2584,164 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             created = clients_repo.create_client(payload)
         except ClientAlreadyExistsError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
-        created.sync = await _sync_connected_servers(restart_services=True)
+        created.sync = await _sync_connected_servers(
+            restart_services=True,
+            only_client_ids={created.id},
+        )
         return created
+
+    @app.post("/api/clients/bulk-access")
+    async def bulk_update_client_access(payload: BulkAccessRequest) -> dict[str, Any]:
+        all_servers = repo.list_servers()
+        all_server_ids = [s.id for s in all_servers]
+        all_clients = clients_repo.list_clients()
+        selected_id_set = (
+            {c.id for c in all_clients}
+            if payload.scope == "all"
+            else {cid for cid in payload.client_ids}
+        )
+        if payload.scope == "selected" and not selected_id_set:
+            raise HTTPException(status_code=400, detail="Выберите хотя бы одного клиента")
+
+        before_sig = clients_repo.compute_runtime_config_signature()
+        changed_ids: set[str] = set()
+        updated_multi_ids: list[str] | None = _get_multi_subscription_server_ids()
+        updated_cascade_dump: dict[str, Any] | None = None
+
+        if payload.target_type == "server":
+            srv = repo.get_server(payload.target_id)
+            if not srv:
+                raise HTTPException(status_code=404, detail="Сервер не найден")
+
+            prev_multi = _get_multi_subscription_server_ids()
+            was_in_global = prev_multi is None or srv.id in prev_multi
+
+            if payload.action == "enable":
+                if prev_multi is not None and srv.id not in prev_multi:
+                    next_multi = [*prev_multi, srv.id]
+                    saved_sub = settings_repo.get_json("subscription") or {}
+                    saved_sub["multi_server_ids"] = next_multi
+                    settings_repo.set_json("subscription", saved_sub)
+                    updated_multi_ids = next_multi
+                for c in all_clients:
+                    is_selected = c.id in selected_id_set
+                    base_protos = list(c.enabled_protocols) or list(ALL_CLIENT_PROTOCOLS)
+                    srv_map = {k: list(v) for k, v in (c.server_protocols or {}).items()}
+                    if is_selected:
+                        if srv_map:
+                            if not srv_map.get(srv.id):
+                                srv_map[srv.id] = base_protos
+                                clients_repo.update_client(c.id, ClientUpdate(server_protocols=srv_map))
+                                changed_ids.add(c.id)
+                            elif not was_in_global:
+                                changed_ids.add(c.id)
+                        elif not was_in_global:
+                            changed_ids.add(c.id)
+                    elif payload.scope == "selected" and not was_in_global:
+                        if not srv_map:
+                            for sid in all_server_ids:
+                                srv_map[sid] = [] if sid == srv.id else base_protos
+                        else:
+                            srv_map[srv.id] = []
+                        clients_repo.update_client(c.id, ClientUpdate(server_protocols=srv_map))
+            else:
+                if payload.scope == "all":
+                    base_multi = list(prev_multi) if prev_multi is not None else list(all_server_ids)
+                    next_multi = [sid for sid in base_multi if sid != srv.id]
+                    saved_sub = settings_repo.get_json("subscription") or {}
+                    saved_sub["multi_server_ids"] = next_multi
+                    settings_repo.set_json("subscription", saved_sub)
+                    updated_multi_ids = next_multi
+                    for c in all_clients:
+                        srv_map = {k: list(v) for k, v in (c.server_protocols or {}).items()}
+                        if srv_map and srv_map.get(srv.id):
+                            srv_map[srv.id] = []
+                            clients_repo.update_client(c.id, ClientUpdate(server_protocols=srv_map))
+                        changed_ids.add(c.id)
+                else:
+                    for c in all_clients:
+                        if c.id not in selected_id_set:
+                            continue
+                        base_protos = list(c.enabled_protocols) or list(ALL_CLIENT_PROTOCOLS)
+                        srv_map = {k: list(v) for k, v in (c.server_protocols or {}).items()}
+                        if not srv_map:
+                            for sid in all_server_ids:
+                                srv_map[sid] = [] if sid == srv.id else base_protos
+                        else:
+                            srv_map[srv.id] = []
+                        clients_repo.update_client(c.id, ClientUpdate(server_protocols=srv_map))
+                        changed_ids.add(c.id)
+        else:
+            cascade = cascades_repo.get_cascade(payload.target_id)
+            if not cascade:
+                raise HTTPException(status_code=404, detail="Каскад не найден")
+            c_key = f"cascade:{cascade.id}"
+            was_pub = bool(cascade.publish_in_subscription)
+
+            if payload.action == "enable":
+                if not was_pub:
+                    updated_c = cascades_repo.update_cascade(
+                        cascade.id,
+                        CascadeUpdate(publish_in_subscription=True),
+                    )
+                    if updated_c:
+                        cascade = updated_c
+                    if cascade.status == "active" and cascade.enabled:
+                        with suppress(Exception):
+                            await apply_cascade_live(cascade.id)
+                            cascade = cascades_repo.get_cascade(cascade.id) or cascade
+                for c in all_clients:
+                    is_selected = c.id in selected_id_set
+                    srv_map = {k: list(v) for k, v in (c.server_protocols or {}).items()}
+                    if is_selected:
+                        if "vless_xhttp" not in srv_map.get(c_key, []):
+                            srv_map[c_key] = ["vless_xhttp"]
+                            clients_repo.update_client(c.id, ClientUpdate(server_protocols=srv_map))
+                            changed_ids.add(c.id)
+                        elif not was_pub:
+                            changed_ids.add(c.id)
+                    elif payload.scope == "selected" and not was_pub:
+                        srv_map[c_key] = []
+                        clients_repo.update_client(c.id, ClientUpdate(server_protocols=srv_map))
+                updated_cascade_dump = cascade.model_dump()
+            else:
+                if payload.scope == "all":
+                    updated_c = cascades_repo.update_cascade(
+                        cascade.id,
+                        CascadeUpdate(publish_in_subscription=False),
+                    )
+                    if updated_c:
+                        cascade = updated_c
+                    for c in all_clients:
+                        srv_map = {k: list(v) for k, v in (c.server_protocols or {}).items()}
+                        if srv_map.get(c_key):
+                            srv_map[c_key] = []
+                            clients_repo.update_client(c.id, ClientUpdate(server_protocols=srv_map))
+                        changed_ids.add(c.id)
+                else:
+                    for c in all_clients:
+                        if c.id not in selected_id_set:
+                            continue
+                        srv_map = {k: list(v) for k, v in (c.server_protocols or {}).items()}
+                        srv_map[c_key] = []
+                        clients_repo.update_client(c.id, ClientUpdate(server_protocols=srv_map))
+                        changed_ids.add(c.id)
+                updated_cascade_dump = cascade.model_dump()
+
+        after_sig = clients_repo.compute_runtime_config_signature()
+        target_publish_ids = None if payload.scope == "all" else (changed_ids or selected_id_set)
+        sync_res = await _sync_connected_servers(
+            restart_services=(before_sig != after_sig),
+            only_client_ids=target_publish_ids,
+        )
+        return {
+            "ok": True,
+            "affected_clients": len(changed_ids) if changed_ids else len(selected_id_set),
+            "total_clients": len(all_clients),
+            "multi_server_ids": updated_multi_ids,
+            "cascade": updated_cascade_dump,
+            "sync": sync_res,
+        }
 
     @app.get("/api/clients/{client_id}", response_model=ClientRead)
     async def get_client(client_id: str) -> ClientRead:
@@ -2358,7 +2760,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not updated:
             raise HTTPException(status_code=404, detail="Клиент не найден")
         after_sig = clients_repo.compute_runtime_config_signature()
-        updated.sync = await _sync_connected_servers(restart_services=(before_sig != after_sig))
+        updated.sync = await _sync_connected_servers(
+            restart_services=(before_sig != after_sig),
+            only_client_ids={client_id},
+        )
         return updated
 
     @app.post("/api/clients/{client_id}/renew", response_model=ClientRead)
@@ -2368,7 +2773,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not updated:
             raise HTTPException(status_code=404, detail="Клиент не найден")
         after_sig = clients_repo.compute_runtime_config_signature()
-        updated.sync = await _sync_connected_servers(restart_services=(before_sig != after_sig))
+        updated.sync = await _sync_connected_servers(
+            restart_services=(before_sig != after_sig),
+            only_client_ids={client_id},
+        )
         return updated
 
     @app.get("/api/clients/{client_id}/renewals", response_model=list[RenewalLogRead])
@@ -3102,7 +3510,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             sni = (
                 (gw.get("domain") or host)
                 if self_steal
-                else (xr.get("xhttp_sni") or xr.get("reality_sni") or host)
+                else (xr.get("reality_sni") or xr.get("xhttp_sni") or host)
             )
             exit_specs[sid] = LiveExitSpec(
                 server_id=srv.id,
@@ -3114,7 +3522,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 reality_sni=str(sni),
                 utls_fingerprint=str(xr.get("utls_fingerprint") or "firefox"),
                 port=443,
-                transport="xhttp",
+                transport="tcp",
                 xhttp_path=str(xr.get("path") or "/xhttp"),
                 xhttp_mode=str(xr.get("xhttp_mode") or "auto"),
                 xhttp_padding_bytes=str(xr.get("xhttp_padding_bytes") or "100-1000"),

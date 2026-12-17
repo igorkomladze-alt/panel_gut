@@ -3,10 +3,11 @@ import {
   Archive,
   GitBranch,
   KeyRound,
-  Plug,
+  LayoutDashboard,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
+  Plug,
   Plus,
   Route,
   Search,
@@ -15,10 +16,12 @@ import {
   Sun,
   Trash2,
 } from "lucide-react";
+import { motion } from "motion/react";
 import type { ServerItem } from "../types";
 import { Button } from "./ui";
 
 export type PageTab =
+  | "overview"
   | "dashboard"
   | "accesses"
   | "routing"
@@ -47,19 +50,28 @@ interface SidebarProps {
 function statusDotClass(state?: string): string {
   switch (state) {
     case "connected":
-      return "bg-[var(--accent)] shadow-[0_0_8px_var(--accent-border)]";
+      return "bg-[var(--ok)] shadow-[0_0_8px_var(--ok)]";
     case "connecting":
       return "bg-[var(--warn)] animate-pulse";
     case "error":
-      return "bg-[var(--err)]";
+      return "bg-[var(--err)] shadow-[0_0_8px_var(--err)]";
     default:
-      return "bg-[var(--text-muted)]/50";
+      return "bg-[var(--text-muted)]/45";
   }
+}
+
+function shortNodeCode(name: string, fallbackAlias: string): string {
+  const cleaned = name
+    .replace(/[\u{1F1E6}-\u{1F1FF}]/gu, "")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+  const base = cleaned || fallbackAlias;
+  return base.slice(0, 3);
 }
 
 function GutPanelMark() {
   return (
-    <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]">
+    <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)] shadow-[var(--specular)]">
       <svg
         viewBox="0 0 20 20"
         fill="none"
@@ -94,20 +106,68 @@ export function Sidebar({
   onToggleCollapsed,
   onOpenCommandPalette,
 }: SidebarProps) {
-  const navItems: { id: PageTab; label: string; icon: typeof Activity }[] = [
-    { id: "dashboard", label: "Обзор", icon: Activity },
+  const fleetNav: { id: PageTab; label: string; icon: typeof Activity }[] = [
+    { id: "overview", label: "Сводка", icon: LayoutDashboard },
     { id: "accesses", label: "Клиенты и доступы", icon: KeyRound },
-    { id: "routing", label: "Маршрутизация / РКН", icon: Route },
     { id: "cascade", label: "Каскад (Цепочки)", icon: GitBranch },
-    { id: "backups", label: "Инструменты и бэкапы", icon: Archive },
     { id: "integrations", label: "Интеграции", icon: Plug },
     { id: "diagnostics", label: "Диагностика", icon: ShieldCheck },
   ];
 
+  const nodeNav: { id: PageTab; label: string; icon: typeof Activity }[] = [
+    { id: "dashboard", label: "Сервер", icon: Activity },
+    { id: "routing", label: "Маршрутизация / РКН", icon: Route },
+    { id: "backups", label: "Инструменты и бэкапы", icon: Archive },
+  ];
+
+  const renderNavItem = ({
+    id,
+    label,
+    icon: Icon,
+  }: {
+    id: PageTab;
+    label: string;
+    icon: typeof Activity;
+  }) => {
+    const active = activeTab === id;
+    return (
+      <button
+        key={id}
+        type="button"
+        onClick={() => onSelectTab(id)}
+        title={collapsed ? label : undefined}
+        aria-label={label}
+        aria-current={active ? "page" : undefined}
+        className={`relative flex w-full items-center rounded-[var(--radius-sm)] text-[13.5px] font-medium transition-colors duration-150 ${
+          collapsed ? "justify-center p-2.5" : "gap-2.5 px-3 py-2"
+        } ${
+          active
+            ? "text-[var(--text)]"
+            : "text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+        }`}
+      >
+        {active && (
+          <motion.span
+            layoutId="gutpanel-sidebar-active-pill"
+            transition={{ type: "spring", stiffness: 460, damping: 36 }}
+            aria-hidden="true"
+            className="absolute inset-0 rounded-[var(--radius-sm)] border border-[var(--accent-border)] bg-[var(--accent-soft)] shadow-[var(--specular)]"
+          />
+        )}
+        <Icon
+          className={`relative z-10 h-4 w-4 shrink-0 transition-colors ${
+            active ? "text-[var(--accent)]" : "text-[var(--text-muted)]"
+          }`}
+        />
+        {!collapsed && <span className="relative z-10 truncate">{label}</span>}
+      </button>
+    );
+  };
+
   return (
     <aside
-      className={`flex shrink-0 flex-col border-r border-[var(--border)] bg-[var(--bg-sidebar)] transition-[width] duration-200 ${
-        collapsed ? "w-[68px]" : "w-72"
+      className={`flex shrink-0 flex-col border-r border-[var(--border)] bg-[var(--bg-sidebar)] backdrop-blur-xl transition-[width] duration-200 ${
+        collapsed ? "w-[68px]" : "w-[264px]"
       }`}
     >
       <div
@@ -120,7 +180,7 @@ export function Sidebar({
             <div className="flex items-center gap-2.5">
               <GutPanelMark />
               <div className="min-w-0">
-                <div className="truncate text-[15px] font-semibold tracking-tight text-[var(--text)]">
+                <div className="truncate text-[15px] font-semibold tracking-[-0.015em] text-[var(--text)]">
                   GutPanel
                 </div>
                 <div className="font-mono-tabular text-[11px] leading-tight text-[var(--text-muted)]">
@@ -161,13 +221,13 @@ export function Sidebar({
         </div>
       </div>
 
-      {/* Быстрый поиск ⌘K */}
       <div className="border-b border-[var(--border)] p-2.5">
         <button
           type="button"
           onClick={onOpenCommandPalette}
           title="Быстрый переход и команды (⌘K)"
-          className={`flex w-full items-center rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--text-muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text)] ${
+          aria-label="Поиск команд (⌘K)"
+          className={`flex w-full items-center rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-2)] text-xs text-[var(--text-muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text)] ${
             collapsed ? "justify-center p-2" : "justify-between px-2.5 py-1.5"
           }`}
         >
@@ -183,59 +243,42 @@ export function Sidebar({
         </button>
       </div>
 
-      <nav
-        aria-label="Основная навигация"
-        className="space-y-0.5 border-b border-[var(--border)] p-2.5"
-      >
-        {navItems.map(({ id, label, icon: Icon }) => {
-          const active = activeTab === id;
-          return (
-            <button
-              key={id}
-              type="button"
-              onClick={() => onSelectTab(id)}
-              title={collapsed ? label : undefined}
-              aria-current={active ? "page" : undefined}
-              className={`relative flex w-full items-center rounded-[var(--radius-sm)] text-sm font-medium transition-colors duration-150 ${
-                collapsed ? "justify-center p-2.5" : "gap-2.5 px-3 py-2.5"
-              } ${
-                active
-                  ? "bg-[var(--surface-elevated)] text-[var(--text)]"
-                  : "text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
-              }`}
-            >
-              {active && (
-                <span
-                  aria-hidden="true"
-                  className="absolute top-1.5 bottom-1.5 left-0 w-[3px] rounded-r-full bg-[var(--accent)]"
-                />
-              )}
-              <Icon
-                className={`h-4 w-4 shrink-0 ${
-                  active ? "text-[var(--accent)]" : "text-[var(--text-muted)]"
-                }`}
-              />
-              {!collapsed && <span className="truncate">{label}</span>}
-            </button>
-          );
-        })}
+      <nav aria-label="Основная навигация" className="space-y-3 border-b border-[var(--border)] p-2.5">
+        <div className="space-y-0.5">
+          {!collapsed && (
+            <div className="px-3 pb-1 text-[10.5px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+              Флот
+            </div>
+          )}
+          {fleetNav.map(renderNavItem)}
+        </div>
+
+        <div className="space-y-0.5 border-t border-[var(--border)] pt-2.5">
+          {!collapsed && (
+            <div className="px-3 pb-1 text-[10.5px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+              Управление узлом
+            </div>
+          )}
+          {nodeNav.map(renderNavItem)}
+        </div>
       </nav>
 
       <div
-        className={`flex items-center pt-4 pb-2 ${
+        className={`flex items-center pt-3.5 pb-2 ${
           collapsed ? "justify-center px-2" : "justify-between px-4"
         }`}
       >
         {!collapsed && (
-          <span className="text-xs font-semibold tracking-wider text-[var(--text-muted)] uppercase">
-            Серверы ({servers.length})
+          <span className="text-[10.5px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+            Узлы ({servers.length})
           </span>
         )}
         <Button
           variant="secondary"
           size={collapsed ? "icon" : "sm"}
           onClick={onOpenAddServer}
-          title="Добавить сервер"
+          title="Добавить VPS"
+          aria-label="Добавить VPS"
           className={collapsed ? "h-8 w-8" : "h-7 px-2 text-xs"}
         >
           <Plus className="h-3.5 w-3.5" />
@@ -258,25 +301,23 @@ export function Sidebar({
                 <button
                   key={srv.id}
                   type="button"
-                  onClick={() => onSelectServer(srv.id)}
+                  onClick={() => {
+                    onSelectServer(srv.id);
+                    if (activeTab === "overview") onSelectTab("dashboard");
+                  }}
                   title={`${srv.name} (ssh ${srv.ssh_alias})`}
+                  aria-label={`Выбрать сервер ${srv.name}`}
                   className={`relative flex w-full flex-col items-center justify-center rounded-[var(--radius-md)] border py-2 transition-colors ${
                     selected
-                      ? "border-[var(--border-strong)] bg-[var(--surface-elevated)]"
+                      ? "border-[var(--border-strong)] bg-[var(--surface-2)]"
                       : "border-transparent hover:bg-[var(--surface-hover)]"
                   }`}
                 >
-                  {selected && (
-                    <span
-                      aria-hidden="true"
-                      className="absolute top-1.5 bottom-1.5 left-0 w-[3px] rounded-r-full bg-[var(--accent)]"
-                    />
-                  )}
                   <span
                     className={`h-2 w-2 rounded-full ${statusDotClass(srv.tunnel?.state)}`}
                   />
-                  <span className="mt-1 max-w-full truncate px-1 text-[11px] font-medium text-[var(--text)]">
-                    {srv.name.slice(0, 4)}
+                  <span className="font-mono-tabular mt-1 max-w-full truncate px-1 text-[10.5px] font-semibold text-[var(--text)]">
+                    {shortNodeCode(srv.name, srv.ssh_alias)}
                   </span>
                 </button>
               );
@@ -287,19 +328,16 @@ export function Sidebar({
                 key={srv.id}
                 className={`group relative flex items-center justify-between rounded-[var(--radius-md)] border px-2.5 py-2 transition-colors duration-150 ${
                   selected
-                    ? "border-[var(--border-strong)] bg-[var(--surface-elevated)]"
+                    ? "border-[var(--border-strong)] bg-[var(--surface-2)] shadow-[var(--specular)]"
                     : "border-transparent hover:bg-[var(--surface-hover)]"
                 }`}
               >
-                {selected && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute top-2 bottom-2 left-0 w-[3px] rounded-r-full bg-[var(--accent)]"
-                  />
-                )}
                 <button
                   type="button"
-                  onClick={() => onSelectServer(srv.id)}
+                  onClick={() => {
+                    onSelectServer(srv.id);
+                    if (activeTab === "overview") onSelectTab("dashboard");
+                  }}
                   className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
                 >
                   <span
@@ -309,8 +347,8 @@ export function Sidebar({
                     <div className="truncate text-[13.5px] font-medium text-[var(--text)]">
                       {srv.name}
                     </div>
-                    <div className="font-mono-tabular truncate text-xs text-[var(--text-muted)]">
-                      ssh {srv.ssh_alias}
+                    <div className="font-mono-tabular truncate text-[11.5px] text-[var(--text-muted)]">
+                      {srv.domain || `ssh ${srv.ssh_alias}`}
                     </div>
                   </div>
                 </button>
@@ -337,6 +375,7 @@ export function Sidebar({
               size="icon"
               onClick={onToggleDark}
               title={darkMode ? "Светлая тема" : "Тёмная тема"}
+              aria-label={darkMode ? "Включить светлую тему" : "Включить тёмную тему"}
               className="h-8 w-8"
             >
               {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
@@ -346,6 +385,7 @@ export function Sidebar({
               size="icon"
               onClick={onToggleAdvanced}
               title={`Режим: ${advancedMode ? "Advanced" : "Lite"}`}
+              aria-label={`Переключить режим (сейчас ${advancedMode ? "Advanced" : "Lite"})`}
               className="h-8 w-8"
             >
               <SlidersHorizontal
@@ -357,17 +397,17 @@ export function Sidebar({
           <button
             type="button"
             onClick={onToggleAdvanced}
-            className="flex w-full items-center justify-between rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+            className="flex w-full items-center justify-between rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text)]"
           >
             <span className="flex items-center gap-2">
               <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-              Режим
+              Режим интерфейса
             </span>
             <span
               className={`font-mono-tabular rounded px-1.5 py-0.5 text-[11px] font-medium ${
                 advancedMode
                   ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                  : "bg-[var(--surface-elevated)] text-[var(--text-secondary)]"
+                  : "bg-[var(--surface)] text-[var(--text-secondary)]"
               }`}
             >
               {advancedMode ? "Advanced" : "Lite"}

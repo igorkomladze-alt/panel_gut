@@ -2,24 +2,31 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/*
+ * GutPanel Design System — macOS Translucent Glass & Live Telemetry
+ * Accent (Ice Cyan #38BDF8 / #0284C7) is strictly separated from health status
+ * (Emerald #10B981) to prevent "green pill soup" and preserve Dark Cockpit clarity.
+ */
 :root {
-  --bg: #f6f7f9;
-  --bg-sidebar: #ffffff;
-  --surface: #ffffff;
-  --surface-elevated: #f8fafc;
-  --surface-hover: #f1f4f8;
-  --border: rgba(15, 23, 42, 0.09);
-  --border-strong: rgba(15, 23, 42, 0.16);
+  --bg: #f3f6fb;
+  --bg-sidebar: rgba(255, 255, 255, 0.78);
+  --surface: rgba(255, 255, 255, 0.86);
+  --surface-elevated: rgba(248, 250, 254, 0.96);
+  --surface-2: rgba(241, 245, 251, 0.9);
+  --surface-hover: rgba(15, 23, 42, 0.045);
+  --border: rgba(15, 23, 42, 0.085);
+  --border-strong: rgba(15, 23, 42, 0.15);
+  --specular: inset 0 1px 0 rgba(255, 255, 255, 0.85);
 
-  --text: #111318;
-  --text-secondary: #4b5563;
-  --text-muted: #6b7280;
+  --text: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
 
-  --accent: #0d9488;
-  --accent-hover: #0f766e;
+  --accent: #0284c7;
+  --accent-hover: #0369a1;
   --accent-fg: #ffffff;
-  --accent-soft: rgba(13, 148, 136, 0.1);
-  --accent-border: rgba(13, 148, 136, 0.28);
+  --accent-soft: rgba(2, 132, 199, 0.1);
+  --accent-border: rgba(2, 132, 199, 0.28);
 
   --ok: #059669;
   --ok-soft: rgba(5, 150, 105, 0.1);
@@ -33,52 +40,67 @@
   --err-soft: rgba(225, 29, 72, 0.1);
   --err-border: rgba(225, 29, 72, 0.3);
 
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
+  --aurora-primary: rgba(56, 189, 248, 0.14);
+  --aurora-secondary: rgba(16, 185, 129, 0.08);
+  --aurora-warn: rgba(245, 158, 11, 0.14);
 
-  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05);
-  --shadow-popover: 0 12px 32px rgba(15, 23, 42, 0.12);
+  --radius-sm: 8px;
+  --radius-md: 11px;
+  --radius-lg: 15px;
+
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px -16px rgba(15, 23, 42, 0.12);
+  --shadow-popover: 0 20px 50px -12px rgba(15, 23, 42, 0.2);
 }
 
 .dark {
-  --bg: #0a0b0d;
-  --bg-sidebar: #0e1014;
-  --surface: #12141a;
-  --surface-elevated: #171a22;
-  --surface-hover: #1d212b;
-  --border: rgba(255, 255, 255, 0.075);
+  --bg: #0a0c12;
+  --bg-sidebar: rgba(14, 17, 25, 0.78);
+  --surface: rgba(18, 22, 32, 0.72);
+  --surface-elevated: rgba(24, 29, 43, 0.88);
+  --surface-2: rgba(255, 255, 255, 0.045);
+  --surface-hover: rgba(255, 255, 255, 0.055);
+  --border: rgba(255, 255, 255, 0.08);
   --border-strong: rgba(255, 255, 255, 0.14);
+  --specular: inset 0 1px 0 rgba(255, 255, 255, 0.06);
 
-  --text: #e8eaed;
-  --text-secondary: #a6adb8;
-  --text-muted: #8b919a;
+  --text: #eef2f8;
+  --text-secondary: #a8b3c7;
+  --text-muted: #7c879c;
 
-  --accent: #2dd4bf;
-  --accent-hover: #5eead4;
-  --accent-fg: #05221e;
-  --accent-soft: rgba(45, 212, 191, 0.12);
-  --accent-border: rgba(45, 212, 191, 0.3);
+  --accent: #38bdf8;
+  --accent-hover: #7dd3fc;
+  --accent-fg: #061826;
+  --accent-soft: rgba(56, 189, 248, 0.12);
+  --accent-border: rgba(56, 189, 248, 0.32);
 
-  --ok: #34d399;
-  --ok-soft: rgba(52, 211, 153, 0.12);
-  --ok-border: rgba(52, 211, 153, 0.3);
+  --ok: #10b981;
+  --ok-soft: rgba(16, 185, 129, 0.12);
+  --ok-border: rgba(16, 185, 129, 0.3);
 
-  --warn: #fbbf24;
-  --warn-soft: rgba(251, 191, 36, 0.12);
-  --warn-border: rgba(251, 191, 36, 0.32);
+  --warn: #f59e0b;
+  --warn-soft: rgba(245, 158, 11, 0.12);
+  --warn-border: rgba(245, 158, 11, 0.32);
 
   --err: #fb7185;
   --err-soft: rgba(251, 113, 133, 0.12);
   --err-border: rgba(251, 113, 133, 0.32);
 
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35);
-  --shadow-popover: 0 16px 40px rgba(0, 0, 0, 0.6);
+  --aurora-primary: rgba(56, 189, 248, 0.09);
+  --aurora-secondary: rgba(16, 185, 129, 0.055);
+  --aurora-warn: rgba(245, 158, 11, 0.09);
+
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4), 0 14px 36px -22px rgba(0, 0, 0, 0.85);
+  --shadow-popover: 0 24px 64px -12px rgba(0, 0, 0, 0.78);
 }
 
 @layer base {
   html {
     font-size: 16px;
+    color-scheme: light;
+  }
+
+  html.dark {
+    color-scheme: dark;
   }
 
   html,
@@ -86,15 +108,45 @@
     background-color: var(--bg);
     color: var(--text);
     font-family:
-      "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "SF Pro Text",
-      system-ui, sans-serif;
+      -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display",
+      "Inter", system-ui, sans-serif;
     line-height: 1.5;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    caret-color: var(--accent);
   }
 
   body {
-    font-size: 15px;
+    font-size: 14.5px;
+  }
+
+  ::selection {
+    background-color: var(--accent-soft);
+    color: var(--text);
+  }
+
+  /* Subtle native macOS-style scrollbars */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-strong) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background: var(--border-strong);
+    border-radius: 999px;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background: var(--text-muted);
   }
 
   button:not(:disabled),
@@ -117,13 +169,76 @@
   .font-mono,
   .font-mono-tabular {
     font-family:
-      "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+      "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
       monospace;
   }
 
   .font-mono-tabular {
     font-variant-numeric: tabular-nums;
   }
+}
+
+/* Purposeful telemetry & ambient utility classes */
+.gut-glass {
+  background: var(--surface);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  box-shadow: var(--specular), var(--shadow-card);
+}
+
+.gut-glass-elevated {
+  background: var(--surface-elevated);
+  backdrop-filter: blur(22px) saturate(150%);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  box-shadow: var(--specular), var(--shadow-popover);
+}
+
+.gut-ambient-canvas {
+  background-image:
+    radial-gradient(60% 42% at 24% 0%, var(--aurora-primary) 0%, transparent 72%),
+    radial-gradient(45% 36% at 80% 4%, var(--aurora-secondary) 0%, transparent 70%);
+  background-repeat: no-repeat;
+}
+
+.gut-ambient-canvas-warn {
+  background-image:
+    radial-gradient(60% 42% at 24% 0%, var(--aurora-warn) 0%, transparent 72%),
+    radial-gradient(45% 36% at 80% 4%, var(--aurora-primary) 0%, transparent 70%);
+  background-repeat: no-repeat;
+}
+
+@keyframes gut-dash-flow {
+  from {
+    stroke-dashoffset: 24;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.gut-flow-line {
+  stroke-dasharray: 5 7;
+  animation: gut-dash-flow 1.3s linear infinite;
+}
+
+@keyframes gut-shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.gut-shimmer {
+  background-image: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.06) 50%,
+    transparent 100%
+  );
+  background-size: 200% 100%;
+  animation: gut-shimmer 2.2s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -134,5 +249,14 @@
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .gut-glass,
+  .gut-glass-elevated {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background: var(--bg);
   }
 }

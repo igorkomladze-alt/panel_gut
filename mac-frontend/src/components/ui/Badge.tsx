@@ -12,7 +12,7 @@ export interface BadgeProps {
 
 const TONE_CLASSES: Record<BadgeTone, string> = {
   neutral:
-    "bg-[var(--surface-elevated)] text-[var(--text-secondary)] border-[var(--border-strong)]",
+    "bg-[var(--surface-2)] text-[var(--text-secondary)] border-[var(--border)]",
   accent:
     "bg-[var(--accent-soft)] text-[var(--accent)] border-[var(--accent-border)]",
   ok: "bg-[var(--ok-soft)] text-[var(--ok)] border-[var(--ok-border)]",
@@ -37,7 +37,7 @@ export function Badge({
 }: BadgeProps) {
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium leading-5 ${TONE_CLASSES[tone]} ${className}`}
+      className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-medium leading-5 ${TONE_CLASSES[tone]} ${className}`}
     >
       {dot && (
         <span

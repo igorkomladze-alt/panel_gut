@@ -88,6 +88,11 @@ class PublishSubscriptionRequest(BaseModel):
     reload_nginx: bool = True
 
 
+class PublishSubscriptionBatchRequest(BaseModel):
+    items: list[PublishSubscriptionRequest] = Field(default_factory=list, max_length=2000)
+    reload_nginx: bool = True
+
+
 class IssueTlsRequest(BaseModel):
     domain: str = Field(..., min_length=3, max_length=255)
     email: str = Field(default="", max_length=255)
@@ -927,6 +932,39 @@ def create_agent_app(settings: AgentSettings | None = None) -> FastAPI:
             "reloaded": reloaded,
             "reload_error": "" if reloaded else reload_error,
             "path": str(path),
+        }
+
+    @app.post("/api/subscriptions/publish-batch")
+    def publish_subscriptions_batch(
+        payload: PublishSubscriptionBatchRequest,
+    ) -> dict[str, Any]:
+        written = 0
+        errors: list[str] = []
+        for item in payload.items:
+            try:
+                gateway_driver.publish_subscription(
+                    sub_token=item.sub_token,
+                    base64_payload=item.base64_payload,
+                    userinfo_header=item.userinfo_header,
+                    profile_title=item.profile_title,
+                    routing_b64=item.routing_b64,
+                    max_devices=item.max_devices,
+                )
+                written += 1
+            except ValueError as exc:
+                errors.append(f"{item.sub_token}: {exc}")
+        reloaded = True
+        reload_error = ""
+        if payload.reload_nginx and written > 0:
+            reloaded, reload_error = _reload_nginx()
+        applied = written if (written == 0 or reloaded) else 0
+        return {
+            "expected": len(payload.items),
+            "written": written,
+            "applied": applied,
+            "reloaded": reloaded,
+            "reload_error": "" if reloaded else reload_error,
+            "errors": errors,
         }
 
     @app.get("/api/clients", response_model=list[ClientRecord])

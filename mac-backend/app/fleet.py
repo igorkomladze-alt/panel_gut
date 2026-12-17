@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from datetime import datetime, timezone
 from typing import Any, Literal
@@ -162,7 +163,7 @@ async def _read_agent_diagnostics(
     local_port: int, proxy: AgentProxyClient
 ) -> tuple[dict[str, Any], dict[str, AgentProxyError]]:
     try:
-        return await proxy.request(local_port, "GET", "api/snapshot", timeout_override=15.0), {}
+        return await proxy.request(local_port, "GET", "api/snapshot", timeout_override=25.0), {}
     except AgentProxyError as exc:
         if exc.status_code != 404:
             return {}, {"snapshot": exc}
@@ -224,6 +225,17 @@ async def _inspect_single_server(
                 )
             except AgentProxyError as exc:
                 errors["metrics"] = exc
+        if (
+            metrics_res is not None
+            and "services" not in diagnostics
+            and "services" not in errors
+        ):
+            try:
+                diagnostics["services"] = await proxy.request(
+                    local_port, "GET", "api/services", timeout_override=5.0
+                )
+            except AgentProxyError:
+                pass
 
         if metrics_res is not None:
             cpu_pct = float(metrics_res.get("cpu_percent", 0.0))
@@ -419,3 +431,151 @@ async def collect_fleet_health(
         summary=summary,
         servers=list(results),
     )
+
+
+_fleet_logger = logging.getLogger("vpspanel.fleet")
+
+
+class FleetHealthCache:
+    """In-memory snapshot cache + SSE pub/sub for instant dashboard loads."""
+
+    def __init__(
+        self,
+        *,
+        stale_after_seconds: float = 15.0,
+        max_cache_age_seconds: float = 60.0,
+    ) -> None:
+        self._stale_after = stale_after_seconds
+        self._max_age = max_cache_age_seconds
+        self._latest: FleetHealthReport | None = None
+        self._updated_at: float = 0.0
+        self._lock = asyncio.Lock()
+        self._subscribers: set[asyncio.Queue[FleetHealthReport]] = set()
+        self._bg_tasks: set[asyncio.Task[Any]] = set()
+
+    def get_latest(self) -> FleetHealthReport | None:
+        return self._latest
+
+    def invalidate(self) -> None:
+        self._updated_at = 0.0
+
+    def subscribe(self) -> asyncio.Queue[FleetHealthReport]:
+        q: asyncio.Queue[FleetHealthReport] = asyncio.Queue(maxsize=8)
+        self._subscribers.add(q)
+        return q
+
+    def unsubscribe(self, q: asyncio.Queue[FleetHealthReport]) -> None:
+        self._subscribers.discard(q)
+
+    def _publish(self, report: FleetHealthReport) -> None:
+        for q in list(self._subscribers):
+            try:
+                if q.full():
+                    try:
+                        q.get_nowait()
+                    except asyncio.QueueEmpty:
+                        pass
+                q.put_nowait(report)
+            except Exception:
+                self._subscribers.discard(q)
+
+    async def refresh(
+        self,
+        repo: ServerRepository,
+        tunnels: SSHTunnelManager,
+        proxy: AgentProxyClient,
+        watchdog: Any = None,
+        *,
+        force_security: bool = False,
+    ) -> FleetHealthReport:
+        async with self._lock:
+            report = await collect_fleet_health(
+                repo=repo,
+                tunnels=tunnels,
+                proxy=proxy,
+                force_security=force_security,
+            )
+            if watchdog is not None:
+                await watchdog.evaluate_health_report(report)
+            self._latest = report
+            self._updated_at = time.monotonic()
+            self._publish(report)
+            return report
+
+    def trigger_background_refresh(
+        self,
+        repo: ServerRepository,
+        tunnels: SSHTunnelManager,
+        proxy: AgentProxyClient,
+        watchdog: Any = None,
+    ) -> None:
+        if self._lock.locked():
+            return
+
+        async def _run() -> None:
+            try:
+                await self.refresh(repo, tunnels, proxy, watchdog=watchdog)
+            except Exception:
+                _fleet_logger.debug("Background fleet refresh failed", exc_info=True)
+
+        task = asyncio.create_task(_run())
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+
+    async def get_or_refresh(
+        self,
+        repo: ServerRepository,
+        tunnels: SSHTunnelManager,
+        proxy: AgentProxyClient,
+        watchdog: Any = None,
+        *,
+        fresh: bool = False,
+        force_security: bool = False,
+    ) -> FleetHealthReport:
+        now = time.monotonic()
+        age = now - self._updated_at if self._latest is not None else float("inf")
+        if (
+            not fresh
+            and not force_security
+            and self._latest is not None
+            and age < self._max_age
+        ):
+            if age >= self._stale_after:
+                self.trigger_background_refresh(repo, tunnels, proxy, watchdog=watchdog)
+            return self._latest
+        return await self.refresh(
+            repo,
+            tunnels,
+            proxy,
+            watchdog=watchdog,
+            force_security=force_security,
+        )
+
+    async def run_loop(
+        self,
+        repo: ServerRepository,
+        tunnels: SSHTunnelManager,
+        proxy: AgentProxyClient,
+        watchdog: Any = None,
+        *,
+        interval_seconds: float = 15.0,
+    ) -> None:
+        # Initial warm-up shortly after startup so tunnels can establish first.
+        await asyncio.sleep(2.0)
+        while True:
+            next_sleep = interval_seconds
+            try:
+                if repo.list_servers():
+                    report = await self.refresh(repo, tunnels, proxy, watchdog=watchdog)
+                    has_warming = any(
+                        s.overall == "offline"
+                        or any(i.id == "agent_diagnostics_incomplete" for i in s.issues)
+                        for s in report.servers
+                    )
+                    if has_warming:
+                        next_sleep = min(interval_seconds, 5.0)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                _fleet_logger.debug("Fleet cache loop iteration failed", exc_info=True)
+            await asyncio.sleep(next_sleep)
